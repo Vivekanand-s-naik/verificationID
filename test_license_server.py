@@ -96,7 +96,7 @@ class _FakeCursor:
         self._rows = []
         self.rowcount = 0
 
-        if norm.startswith(("CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX")):
+        if norm.startswith(("CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX", "SAVEPOINT ", "RELEASE SAVEPOINT ", "ROLLBACK TO SAVEPOINT ")):
             return
 
         if norm == "UPDATE licenses SET plan = 'trial' WHERE plan IS NULL":
@@ -450,6 +450,16 @@ class _FakeCursor:
             uname = params[0]
             match = next((u for u in self.db.admin_users if u["username"].lower() == str(uname).lower()), None)
             self._rows = [dict(match)] if match else []
+            return
+
+        if "FROM admin_users WHERE email IS NOT NULL AND LOWER(TRIM(email)) = LOWER(%s)" in norm:
+            q_email = str(params[0]).strip().lower()
+            matches = [
+                dict(u)
+                for u in sorted(self.db.admin_users, key=lambda x: x["id"])
+                if u.get("email") and str(u["email"]).strip().lower() == q_email
+            ]
+            self._rows = matches[:2]
             return
 
         if "FROM admin_users WHERE id = %s" in norm:
@@ -3279,5 +3289,205 @@ def test_home_online_offline_never_connected_without_altering_license_validity_o
     assert "running_status" not in render_licenses_src
     assert "renderRunningBadge" not in render_licenses_src
     assert "Never Connected" not in render_licenses_src
+
+
+def test_phase16_admin_login_accepts_registered_email_rejects_ambiguous_and_redacts_logs(env_client, caplog):
+    """
+    Phase 16A regression proof:
+      1. Owner / admin can sign in using their registered email (case-insensitive, trimmed),
+         not only their exact username.
+      2. If two accounts share the same email, login refuses cleanly (401) rather than guessing.
+      3. Leftover LOGIN_DEBUG password-fragment logging is completely removed from server logs.
+      4. NUL bytes in credentials fail cleanly with 401 (never 500), and >72-byte passwords
+         in PUT /api/v1/admin/account return 400 cleanly instead of bcrypt 5.0 ValueError 500.
+    """
+    client, db = env_client
+    owner_email = "shreeveeraganapati15@gmail.com"
+    db.admin_users[0]["email"] = owner_email
+
+    # 1. Email login (mixed case + surrounding spaces) succeeds and sets session cookie
+    with caplog.at_level("INFO", logger="license_server"):
+        r_email = client.post(
+            "/api/v1/admin/login",
+            json={"username": f"  {owner_email.upper()}  ", "password": "test-admin-password"},
+        )
+    assert r_email.status_code == 200, r_email.text
+    body = r_email.json()
+    assert body["ok"] is True
+    assert body["username"] == "test-admin-user"
+    assert body["email"] == owner_email
+    assert body["role"] == "owner"
+    assert client.get("/admin", follow_redirects=False).status_code == 200
+
+    # 2. Failed login must NEVER emit LOGIN_DEBUG or password characters/lengths
+    caplog.clear()
+    with caplog.at_level("INFO", logger="license_server"):
+        r_bad = client.post(
+            "/api/v1/admin/login",
+            json={"username": owner_email, "password": "WrongSecretPassword!99"},
+        )
+    assert r_bad.status_code == 401
+    log_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "LOGIN_DEBUG" not in log_text
+    assert "WrongSecretPassword!99" not in log_text
+    assert "Wr***99" not in log_text
+
+    # 3. NUL bytes in username/password fail cleanly with 401 (never 500)
+    r_nul = client.post(
+        "/api/v1/admin/login",
+        json={"username": "test-admin-user\x00", "password": "test-admin-password"},
+    )
+    assert r_nul.status_code == 401
+
+    # 4. >72-byte password update rejected cleanly with 400 (never bcrypt 5.0 500)
+    r_long_pw = client.put(
+        "/api/v1/admin/account",
+        json={
+            "current_password": "test-admin-password",
+            "new_password": "A" * 80,
+        },
+    )
+    assert r_long_pw.status_code == 400
+    assert "72 bytes" in r_long_pw.json()["detail"]
+
+    # 5. Ambiguous email shared across two accounts must NOT guess -> 401
+    now = datetime.now(timezone.utc)
+    db.admin_users.append(
+        {
+            "id": db._next_admin_id,
+            "username": "second-admin",
+            "password_hash": srv._hash_password("SecondPass!2026"),
+            "email": owner_email,
+            "role": "admin",
+            "created_at": now,
+            "updated_at": now,
+        }
+    )
+    db._next_admin_id += 1
+    fresh = TestClient(srv.app)
+    r_ambig = fresh.post(
+        "/api/v1/admin/login",
+        json={"username": owner_email, "password": "test-admin-password"},
+    )
+    assert r_ambig.status_code == 401
+    # Exact username still works unambiguously
+    r_exact = fresh.post(
+        "/api/v1/admin/login",
+        json={"username": "test-admin-user", "password": "test-admin-password"},
+    )
+    assert r_exact.status_code == 200
+
+    # Login page copy reflects Username or Email support
+    login_html = (Path(__file__).resolve().parent / "admin_ui" / "login.html").read_text(encoding="utf-8")
+    assert "Username or Email" in login_html
+
+
+def test_phase16_contact_message_attachment_hardening_no_500_on_nul_savepoint_or_post_telegram_db_error(
+    env_client, monkeypatch
+):
+    """
+    Phase 16B regression proof:
+      1. NUL bytes in message / device_id / license_key return 400 (never psycopg2 500).
+      2. Non-file string `image` field in multipart returns 400 (never silently drops attachment).
+      3. Windows backslash path in uploaded filename is stripped to bare basename on POSIX/Linux.
+      4. If optional `license_messages` inbox mirror hits psycopg2.Error, SAVEPOINT isolates it
+         so `contact_messages` still commits cleanly and returns HTTP 200 (never 500).
+      5. If post-Telegram `telegram_notified = TRUE` flag update hits a transient DB error,
+         endpoint still returns HTTP 200 (never 500 after message is saved + notified).
+    """
+    client, db = env_client
+    dev_id = "dev-phase16-attach-1234567890"
+    db.licenses["VIVEK-ANPR-0001"]["device_id"] = dev_id
+
+    # 1. NUL bytes rejected cleanly with 400
+    for field_name, payload in [
+        ("message", {"message": "hello\x00world", "device_id": dev_id, "license_key": "VIVEK-ANPR-0001"}),
+        ("device_id", {"message": "hello", "device_id": "dev\x0012345", "license_key": ""}),
+        ("license_key", {"message": "hello", "device_id": dev_id, "license_key": "KEY\x001"}),
+    ]:
+        r_nul = client.post(
+            "/api/v1/contact-message",
+            data=payload,
+            files={"image": ("shot.png", PNG_1X1, "image/png")},
+        )
+        assert r_nul.status_code == 400, f"Expected 400 for NUL in {field_name}, got {r_nul.status_code}: {r_nul.text}"
+
+    # 2. Non-file string `image` part in multipart is rejected cleanly with 400 (not silently dropped)
+    r_str_img = client.post(
+        "/api/v1/contact-message",
+        data={"message": "hello", "device_id": dev_id, "image": "not-an-upload-file"},
+        files={"dummy": (None, "1")},
+    )
+    assert r_str_img.status_code == 400
+
+    # 3. Windows path filename is stripped to basename cleanly
+    monkeypatch.setattr(srv, "_send_telegram_contact_message", lambda **kw: False)
+    r_win = client.post(
+        "/api/v1/contact-message",
+        data={"message": "Windows screenshot attached", "device_id": dev_id, "license_key": "VIVEK-ANPR-0001"},
+        files={"image": (r"C:\Users\Vivek\Pictures\gate shot.png", PNG_1X1, "image/png")},
+    )
+    assert r_win.status_code == 200, r_win.text
+    assert db.contact_messages[-1]["attachment_filename"] == "gate shot.png"
+
+    # 4. SAVEPOINT isolates inbox-mirror psycopg2.Error so contact message still succeeds (200)
+    db.contact_messages[-1]["received_at"] = datetime.now(timezone.utc) - timedelta(minutes=5)
+    orig_connect = db.connect
+
+    @contextmanager
+    def failing_mirror_connect():
+        with orig_connect() as conn:
+            orig_cursor = conn.cursor
+
+            def wrapped_cursor():
+                cur = orig_cursor()
+                orig_exec = cur.execute
+
+                def guarded_exec(sql, params=None):
+                    if "INSERT INTO license_messages" in " ".join(sql.split()):
+                        raise psycopg2.IntegrityError("simulated inbox mirror FK race")
+                    return orig_exec(sql, params)
+
+                cur.execute = guarded_exec
+                return cur
+
+            conn.cursor = wrapped_cursor
+            yield conn
+
+    monkeypatch.setattr(srv, "get_db", failing_mirror_connect)
+    r_mirror = client.post(
+        "/api/v1/contact-message",
+        data={"message": "Mirror error isolated", "device_id": dev_id, "license_key": "VIVEK-ANPR-0001"},
+        files={"image": ("shot2.png", PNG_1X1, "image/png")},
+    )
+    assert r_mirror.status_code == 200, r_mirror.text
+    b_mirror = r_mirror.json()
+    assert b_mirror["ok"] is True
+    assert b_mirror["has_attachment"] is True
+    assert b_mirror["inbox_message_id"] is None
+
+    # 5. Post-Telegram flag update DB failure never turns a saved+notified message into HTTP 500
+    db.contact_messages[-1]["received_at"] = datetime.now(timezone.utc) - timedelta(minutes=5)
+    monkeypatch.setattr(srv, "_send_telegram_contact_message", lambda **kw: True)
+    call_idx = {"n": 0}
+
+    @contextmanager
+    def failing_second_db_connect():
+        call_idx["n"] += 1
+        if call_idx["n"] == 2:
+            raise psycopg2.OperationalError("simulated Neon transient SSL drop on flag update")
+        with orig_connect() as conn:
+            yield conn
+
+    monkeypatch.setattr(srv, "get_db", failing_second_db_connect)
+    r_tg = client.post(
+        "/api/v1/contact-message",
+        data={"message": "Post-telegram DB blip survived", "device_id": dev_id, "license_key": "VIVEK-ANPR-0001"},
+        files={"image": ("shot3.png", PNG_1X1, "image/png")},
+    )
+    assert r_tg.status_code == 200, r_tg.text
+    assert r_tg.json()["ok"] is True
+    assert r_tg.json()["telegram_notified"] is True
+
 
 

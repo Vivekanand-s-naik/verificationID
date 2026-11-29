@@ -160,10 +160,24 @@ def get_db():
     db_url = os.environ.get("DATABASE_URL") or DATABASE_URL
     if not db_url:
         raise RuntimeError("DATABASE_URL environment variable is not set.")
-    connect_kwargs = {}
+    connect_kwargs: dict = {
+        "connect_timeout": 10,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
     if "sslmode=" not in db_url.lower():
         connect_kwargs["sslmode"] = "require"
-    conn = psycopg2.connect(db_url, **connect_kwargs)
+    conn = None
+    for attempt in range(2):
+        try:
+            conn = psycopg2.connect(db_url, **connect_kwargs)
+            break
+        except psycopg2.OperationalError:
+            if attempt == 1:
+                raise
+            time.sleep(0.4)
     conn.cursor_factory = psycopg2.extras.RealDictCursor
     try:
         yield conn
@@ -2607,27 +2621,50 @@ async def submit_contact_message(request: Request):
     attachment_filename: str | None = None
 
     if "multipart/form-data" in ctype:
-        form = await request.form()
+        try:
+            form = await request.form()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("[CONTACT MESSAGE] Failed to parse multipart form: %s", exc)
+            raise HTTPException(status_code=400, detail="Invalid multipart form upload.")
         raw_msg = str(form.get("message") or "")
         raw_dev = str(form.get("device_id") or "")
         raw_key = str(form.get("license_key") or "").strip() or None
         raw_ts_in = str(form.get("timestamp") or "").strip() or None
         upload = form.get("image")
-        if upload is not None and hasattr(upload, "read"):
-            raw_image_bytes = await upload.read(MAX_SCREENSHOT_BYTES + 1)
-            if not raw_image_bytes:
-                raise HTTPException(status_code=400, detail="Uploaded screenshot image is empty.")
-            if len(raw_image_bytes) > MAX_SCREENSHOT_BYTES:
-                raise HTTPException(status_code=413, detail="Screenshot file exceeds the 5 MB limit.")
-            image_mime = _detect_image_mime(raw_image_bytes)
-            if image_mime is None:
+        if upload is not None:
+            if hasattr(upload, "read"):
+                try:
+                    raw_image_bytes = await upload.read(MAX_SCREENSHOT_BYTES + 1)
+                finally:
+                    close_fn = getattr(upload, "close", None)
+                    if callable(close_fn):
+                        try:
+                            await close_fn()
+                        except Exception:
+                            pass
+                if not raw_image_bytes:
+                    raise HTTPException(status_code=400, detail="Uploaded screenshot image is empty.")
+                if len(raw_image_bytes) > MAX_SCREENSHOT_BYTES:
+                    raise HTTPException(status_code=413, detail="Screenshot file exceeds the 5 MB limit.")
+                image_mime = _detect_image_mime(raw_image_bytes)
+                if image_mime is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Unsupported image format. Upload a PNG, JPEG, or WebP screenshot.",
+                    )
+                raw_name = str(getattr(upload, "filename", "") or "").strip()
+                leaf_name = raw_name.replace("\\", "/").rsplit("/", 1)[-1] if raw_name else ""
+                safe_name = leaf_name[:128] if leaf_name else f"attachment.{image_mime.split('/')[-1]}"
+                attachment_filename = (
+                    "".join(ch for ch in safe_name if ch.isprintable() and ch not in "\r\n\t") or "screenshot.png"
+                )
+            elif str(upload).strip():
                 raise HTTPException(
                     status_code=400,
-                    detail="Unsupported image format. Upload a PNG, JPEG, or WebP screenshot.",
+                    detail="Invalid screenshot attachment. Please select a valid PNG, JPEG, or WebP file.",
                 )
-            raw_name = str(getattr(upload, "filename", "") or "").strip()
-            safe_name = Path(raw_name).name[:128] if raw_name else f"attachment.{image_mime.split('/')[-1]}"
-            attachment_filename = "".join(ch for ch in safe_name if ch.isprintable() and ch not in "\r\n\t") or "screenshot.png"
     else:
         try:
             body_json = await request.json()
@@ -2639,6 +2676,9 @@ async def submit_contact_message(request: Request):
         raw_dev = str(body_json.get("device_id") or "")
         raw_key = str(body_json.get("license_key") or "").strip() or None
         raw_ts_in = str(body_json.get("timestamp") or "").strip() or None
+
+    if "\x00" in raw_msg or "\x00" in raw_dev or (raw_key is not None and "\x00" in raw_key):
+        raise HTTPException(status_code=400, detail="Invalid character in contact message payload.")
 
     msg_text = raw_msg.strip()
     dev_id = raw_dev.strip()
@@ -2661,7 +2701,7 @@ async def submit_contact_message(request: Request):
             if raw_ts.endswith("Z"):
                 raw_ts = raw_ts[:-1] + "+00:00"
             client_ts = _as_utc(datetime.fromisoformat(raw_ts))
-        except ValueError:
+        except (ValueError, OverflowError, TypeError):
             client_ts = None
 
     b64_image = base64.b64encode(raw_image_bytes).decode("ascii") if raw_image_bytes else None
@@ -2669,96 +2709,122 @@ async def submit_contact_message(request: Request):
     inbox_msg_id: int | None = None
     resolved_lic_key: str | None = lic_key
 
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT received_at
-                FROM contact_messages
-                WHERE device_id = %s
-                ORDER BY received_at DESC
-                LIMIT 1
-                """,
-                (dev_id,),
-            )
-            latest = cur.fetchone()
-            if latest is not None:
-                last_at = _as_utc(latest.get("received_at"))
-                if last_at is not None:
-                    elapsed = (now - last_at).total_seconds()
-                    limit_secs = CONTACT_MESSAGE_RATE_LIMIT_MINUTES * 60
-                    if elapsed < limit_secs:
-                        wait_secs = max(1, int(limit_secs - elapsed))
-                        raise HTTPException(
-                            status_code=429,
-                            detail=(
-                                f"You recently sent a message. Please wait {wait_secs} second(s) "
-                                f"before sending another."
-                            ),
-                        )
-
-            # Resolve sender's authorized license row (by explicit license_key + device binding,
-            # or fallback lookup by bound device_id) so the message + attachment appear directly
-            # in the Support Inbox under the exact client license.
-            lic_row = None
-            if lic_key:
-                cur.execute(
-                    "SELECT license_key, device_id FROM licenses WHERE license_key = %s",
-                    (lic_key,),
-                )
-                cand = cur.fetchone()
-                if cand is not None:
-                    bound = (cand.get("device_id") or "").strip()
-                    if (not bound) or bound == dev_id:
-                        lic_row = cand
-            if lic_row is None:
-                cur.execute(
-                    "SELECT license_key, device_id FROM licenses WHERE device_id = %s ORDER BY last_seen DESC NULLS LAST LIMIT 1",
-                    (dev_id,),
-                )
-                lic_row = cur.fetchone()
-            if lic_row is not None:
-                resolved_lic_key = str(lic_row["license_key"])
-
-            cur.execute(
-                """
-                INSERT INTO contact_messages (
-                    license_key, device_id, message, image_data, content_type, attachment_filename,
-                    client_timestamp, received_at, telegram_notified
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, FALSE)
-                RETURNING id, received_at
-                """,
-                (resolved_lic_key, dev_id, msg_text, b64_image, image_mime, attachment_filename, client_ts, now),
-            )
-            inserted = cur.fetchone()
-            msg_id = int(inserted["id"])
-            received_at = _as_utc(inserted.get("received_at")) or now
-
-            if lic_row is not None:
-                sender_identity = f"Contact Admin (device:{dev_id[:12]})"
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO license_messages (
-                        license_key, sender_type, sender_identity, target_device_id,
-                        body, status, created_at, image_data, content_type, attachment_filename
-                    )
-                    VALUES (%s, 'client', %s, %s, %s, 'received', %s, %s, %s, %s)
-                    RETURNING id
+                    SELECT received_at
+                    FROM contact_messages
+                    WHERE device_id = %s
+                    ORDER BY received_at DESC
+                    LIMIT 1
                     """,
-                    (
-                        resolved_lic_key,
-                        sender_identity,
-                        dev_id,
-                        msg_text,
-                        now,
-                        b64_image,
-                        image_mime,
-                        attachment_filename,
-                    ),
+                    (dev_id,),
                 )
-                inbox_row = cur.fetchone()
-                inbox_msg_id = int(inbox_row["id"]) if inbox_row else None
+                latest = cur.fetchone()
+                if latest is not None:
+                    last_at = _as_utc(latest.get("received_at"))
+                    if last_at is not None:
+                        elapsed = (now - last_at).total_seconds()
+                        limit_secs = CONTACT_MESSAGE_RATE_LIMIT_MINUTES * 60
+                        if elapsed < limit_secs:
+                            wait_secs = max(1, int(limit_secs - elapsed))
+                            raise HTTPException(
+                                status_code=429,
+                                detail=(
+                                    f"You recently sent a message. Please wait {wait_secs} second(s) "
+                                    f"before sending another."
+                                ),
+                            )
+
+                # Resolve sender's authorized license row (by explicit license_key + device binding,
+                # or fallback lookup by bound device_id) so the message + attachment appear directly
+                # in the Support Inbox under the exact client license.
+                lic_row = None
+                if lic_key:
+                    cur.execute(
+                        "SELECT license_key, device_id FROM licenses WHERE license_key = %s",
+                        (lic_key,),
+                    )
+                    cand = cur.fetchone()
+                    if cand is not None:
+                        bound = (cand.get("device_id") or "").strip()
+                        if (not bound) or bound == dev_id:
+                            lic_row = cand
+                if lic_row is None:
+                    cur.execute(
+                        "SELECT license_key, device_id FROM licenses WHERE device_id = %s ORDER BY last_seen DESC NULLS LAST LIMIT 1",
+                        (dev_id,),
+                    )
+                    lic_row = cur.fetchone()
+                if lic_row is not None:
+                    resolved_lic_key = str(lic_row["license_key"])
+
+                cur.execute(
+                    """
+                    INSERT INTO contact_messages (
+                        license_key, device_id, message, image_data, content_type, attachment_filename,
+                        client_timestamp, received_at, telegram_notified
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, FALSE)
+                    RETURNING id, received_at
+                    """,
+                    (resolved_lic_key, dev_id, msg_text, b64_image, image_mime, attachment_filename, client_ts, now),
+                )
+                inserted = cur.fetchone()
+                msg_id = int(inserted["id"])
+                received_at = _as_utc(inserted.get("received_at")) or now
+
+                if lic_row is not None:
+                    sender_identity = f"Contact Admin (device:{dev_id[:12]})"
+                    cur.execute("SAVEPOINT contact_inbox_mirror")
+                    try:
+                        cur.execute(
+                            """
+                            INSERT INTO license_messages (
+                                license_key, sender_type, sender_identity, target_device_id,
+                                body, status, created_at, image_data, content_type, attachment_filename
+                            )
+                            VALUES (%s, 'client', %s, %s, %s, 'received', %s, %s, %s, %s)
+                            RETURNING id
+                            """,
+                            (
+                                resolved_lic_key,
+                                sender_identity,
+                                dev_id,
+                                msg_text,
+                                now,
+                                b64_image,
+                                image_mime,
+                                attachment_filename,
+                            ),
+                        )
+                        inbox_row = cur.fetchone()
+                        inbox_msg_id = int(inbox_row["id"]) if inbox_row else None
+                        cur.execute("RELEASE SAVEPOINT contact_inbox_mirror")
+                    except psycopg2.Error as mirror_exc:
+                        cur.execute("ROLLBACK TO SAVEPOINT contact_inbox_mirror")
+                        logger.warning(
+                            "[CONTACT MESSAGE] Inbox mirror skipped for msg_id=%s key=%s: %s",
+                            msg_id,
+                            resolved_lic_key,
+                            mirror_exc,
+                        )
+    except HTTPException:
+        raise
+    except psycopg2.Error as db_exc:
+        logger.error(
+            "[CONTACT MESSAGE] Database error storing message (device=%s, has_attachment=%s): %s",
+            dev_id[:12],
+            bool(b64_image),
+            db_exc,
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Database temporarily unavailable while saving your message. Please try again.",
+        )
 
     notified = _send_telegram_contact_message(
         message_id=msg_id,
@@ -2770,12 +2836,19 @@ async def submit_contact_message(request: Request):
         content_type=image_mime,
     )
     if notified:
-        with get_db() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE contact_messages SET telegram_notified = TRUE WHERE id = %s",
-                    (msg_id,),
-                )
+        try:
+            with get_db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE contact_messages SET telegram_notified = TRUE WHERE id = %s",
+                        (msg_id,),
+                    )
+        except Exception as upd_exc:
+            logger.warning(
+                "[CONTACT MESSAGE] Failed to update telegram_notified flag for msg_id=%s: %s",
+                msg_id,
+                upd_exc,
+            )
 
     logger.info(
         "[CONTACT MESSAGE] id=%s inbox_id=%s key=%s device=%s len=%d has_attachment=%s telegram=%s",
@@ -3035,12 +3108,12 @@ def admin_login(req: AdminLoginRequest, request: Request, response: Response):
     submitted_user = (req.username or "").strip()
     submitted_pass = req.password or ""
 
-    def _mask_dbg(val: str | None) -> str:
-        s = val or ""
-        if len(s) <= 4:
-            return f"*** (len={len(s)})"
-        return f"{s[:2]}***{s[-2:]} (len={len(s)})"
+    if not submitted_user or not submitted_pass or "\x00" in submitted_user or "\x00" in submitted_pass:
+        _record_login_failure(ip)
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
 
+    matched_by = "none"
+    ambiguous_email = False
     with get_db() as conn:
         with conn.cursor() as cur:
             _seed_initial_owner_user(cur)
@@ -3059,44 +3132,35 @@ def admin_login(req: AdminLoginRequest, request: Request, response: Response):
                 (submitted_user,),
             )
             user_row = cur.fetchone()
-            existing_rows_dbg = []
-            if user_row is None:
+            if user_row is not None:
+                matched_by = "username"
+            elif "@" in submitted_user:
                 cur.execute(
-                    "SELECT id, username, role, LEFT(password_hash, 12) AS hp, LENGTH(password_hash) AS hl, password_hash FROM admin_users ORDER BY id LIMIT 3"
+                    """
+                    SELECT id, username, password_hash, email, role
+                    FROM admin_users
+                    WHERE email IS NOT NULL
+                      AND LOWER(TRIM(email)) = LOWER(%s)
+                    ORDER BY id ASC
+                    LIMIT 2
+                    """,
+                    (submitted_user,),
                 )
-                existing_rows_dbg = cur.fetchall()
+                email_matches = cur.fetchall()
+                if len(email_matches) == 1:
+                    user_row = email_matches[0]
+                    matched_by = "email"
+                elif len(email_matches) > 1:
+                    ambiguous_email = True
 
     pw_match = bool(user_row is not None and _verify_password(submitted_pass, user_row.get("password_hash")))
-    if user_row is None:
-        masked_rows = [
-            {
-                "id": r["id"],
-                "db_user": _mask_dbg(r.get("username")),
-                "role": r.get("role"),
-                "hash_prefix": r.get("hp"),
-                "hash_len": r.get("hl"),
-                "bcrypt_match_against_owner_row": _verify_password(submitted_pass, r.get("password_hash")),
-            }
-            for r in existing_rows_dbg
-        ]
-        logger.info(
-            "LOGIN_DEBUG received_user=%s received_pass=%s db_match_found=False existing_admin_users=%s",
-            _mask_dbg(submitted_user),
-            _mask_dbg(submitted_pass),
-            masked_rows,
-        )
-    else:
-        logger.info(
-            "LOGIN_DEBUG received_user=%s received_pass=%s db_match_found=True db_user=%s role=%s hash_len=%s pw_match=%s",
-            _mask_dbg(submitted_user),
-            _mask_dbg(submitted_pass),
-            _mask_dbg(user_row.get("username")),
-            user_row.get("role"),
-            len(user_row.get("password_hash") or ""),
-            pw_match,
-        )
-
     if not pw_match:
+        logger.warning(
+            "[ADMIN LOGIN FAILED] ip=%s matched_by=%s ambiguous_email=%s",
+            ip,
+            matched_by,
+            ambiguous_email,
+        )
         _record_login_failure(ip)
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
@@ -3274,6 +3338,8 @@ def update_owner_account(
                 raise HTTPException(status_code=400, detail="Please enter a valid email address.")
             if pw_changed and len(new_pw_raw) < 8:
                 raise HTTPException(status_code=400, detail="New password must be at least 8 characters.")
+            if pw_changed and len(new_pw_raw.encode("utf-8")) > 72:
+                raise HTTPException(status_code=400, detail="New password must be 72 bytes or fewer.")
 
             cur.execute(
                 """
@@ -4178,7 +4244,10 @@ def view_payment_submission_image(
             row = cur.fetchone()
             if row is None:
                 raise HTTPException(status_code=404, detail="Submission not found")
-    raw = base64.b64decode(row["image_data"])
+    try:
+        raw = base64.b64decode(row["image_data"], validate=True)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Stored contact attachment is corrupted.")
     return Response(content=raw, media_type=row.get("content_type") or "image/png")
 
 
@@ -4849,7 +4918,10 @@ def view_contact_message_image(
             row = cur.fetchone()
             if row is None or not row.get("image_data"):
                 raise HTTPException(status_code=404, detail="Attachment not found")
-    raw = base64.b64decode(row["image_data"])
+    try:
+        raw = base64.b64decode(row["image_data"], validate=True)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Stored contact attachment is corrupted.")
     return Response(content=raw, media_type=row.get("content_type") or "image/png")
 
 
@@ -5756,7 +5828,10 @@ def view_license_message_image(
             row = cur.fetchone()
             if row is None or not row.get("image_data"):
                 raise HTTPException(status_code=404, detail="Attachment not found")
-    raw = base64.b64decode(row["image_data"])
+    try:
+        raw = base64.b64decode(row["image_data"], validate=True)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Stored contact attachment is corrupted.")
     return Response(content=raw, media_type=row.get("content_type") or "image/png")
 
 

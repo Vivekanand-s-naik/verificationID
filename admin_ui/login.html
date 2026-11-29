@@ -243,8 +243,8 @@
 
       <form id="login-form" novalidate>
         <div class="field">
-          <label for="username">Username</label>
-          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          <label for="username">Username or Email</label>
+          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Enter username or registered email" required />
         </div>
 
         <div class="field">
@@ -310,7 +310,7 @@
         const username = usernameInput.value.trim();
         const password = passwordInput.value;
         if (!username || !password) {
-          showError("Please enter both username and password.");
+          showError("Please enter both username or email and password.");
           return;
         }
 
