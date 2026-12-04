@@ -1863,6 +1863,31 @@
       <div class="card">
         <div class="card-head">
           <div>
+            <h2 class="card-title">Application Branding &amp; Sidebar Logo</h2>
+            <p class="card-subtitle">Upload a custom logo (PNG, JPEG, or WebP, 32&ndash;2048px, max 2 MB) to update existing desktop installations live without rebuilding or reinstalling. Aspect ratio is preserved cleanly inside the 48&times;56 passport sidebar badge.</p>
+          </div>
+          <span class="badge badge-owner">System Owner</span>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:16px;">
+          <div style="width:52px; height:60px; border-radius:8px; background:#151923; border:1px solid #334155; display:flex; align-items:center; justify-content:center; padding:3px; flex-shrink:0;">
+            <img id="branding-logo-preview" alt="Sidebar logo preview" style="max-width:46px; max-height:54px; object-fit:contain; display:none;" />
+            <span id="branding-logo-default-tag" style="font-size:0.65rem; font-weight:700; color:#f59e0b; text-align:center; line-height:1.15;">DEFAULT<br />LOGO</span>
+          </div>
+          <div style="flex:1 1 260px; min-width:220px;">
+            <div id="branding-logo-status" style="font-size:0.84rem; font-weight:600; color:var(--text);">Loading branding status...</div>
+            <div id="branding-logo-meta" style="font-size:0.77rem; color:var(--text-muted); margin-top:3px;">—</div>
+            <form id="branding-logo-form" style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px;">
+              <input id="branding-logo-file" type="file" accept="image/png,image/jpeg,image/webp" style="max-width:260px; font-size:0.8rem;" />
+              <button type="submit" id="branding-logo-upload-btn" class="btn btn-primary btn-sm">Upload New Logo</button>
+              <button type="button" id="branding-logo-reset-btn" class="btn btn-danger-outline btn-sm">Reset to Default</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
             <h2 class="card-title">Live Subscription Plans &amp; Pricing</h2>
             <p class="card-subtitle">Edit prices, labels, or durations live — changes immediately reflect in the client app's renewal dialog &amp; UPI QR code without redeploying. Deactivating hides a plan without deleting historical records.</p>
           </div>
@@ -2381,6 +2406,7 @@
           loadBroadcasts().catch(function () { });
         } else if (tabName === "plans") {
           loadAdminPlans().catch(function () { });
+          loadAdminBranding().catch(function () { });
         } else if (tabName === "client-rbac") {
           loadDeviceRbacAccounts().catch(function () { });
         } else if (tabName === "inbox") {
@@ -4225,6 +4251,109 @@
           } finally {
             btn.disabled = false;
             btn.textContent = "Save Trial Duration";
+          }
+        });
+      }
+
+      async function loadAdminBranding() {
+        if (!(state.session && state.session.is_owner)) return;
+        try {
+          const b = await apiFetch("/api/v1/admin/branding");
+          renderAdminBranding(b);
+        } catch (err) {
+          const stEl = document.getElementById("branding-logo-status");
+          if (stEl) stEl.textContent = "Could not load branding state";
+        }
+      }
+
+      function renderAdminBranding(b) {
+        const preview = document.getElementById("branding-logo-preview");
+        const defTag = document.getElementById("branding-logo-default-tag");
+        const stEl = document.getElementById("branding-logo-status");
+        const metaEl = document.getElementById("branding-logo-meta");
+        const resetBtn = document.getElementById("branding-logo-reset-btn");
+        if (!stEl || !metaEl) return;
+        const hasCustom = Boolean(b && b.has_custom_logo && b.image_data_uri);
+        if (hasCustom) {
+          const safeSrc = safeDataUri(b.image_data_uri);
+          if (preview && safeSrc) {
+            preview.src = safeSrc;
+            preview.style.display = "block";
+          }
+          if (defTag) defTag.style.display = "none";
+          stEl.textContent = "Custom Logo Active (v" + escapeHtml(b.logo_version || 1) + ")";
+          const kb = b.size_bytes ? (Number(b.size_bytes) / 1024).toFixed(1) + " KB" : "";
+          metaEl.textContent =
+            (b.filename || "logo") + " · " + (b.width || "?") + "x" + (b.height || "?") + "px · " +
+            kb + (b.updated_at ? " · Updated " + formatDate(b.updated_at) : "") +
+            (b.updated_by ? " by " + b.updated_by : "");
+          if (resetBtn) resetBtn.disabled = false;
+        } else {
+          if (preview) {
+            preview.removeAttribute("src");
+            preview.style.display = "none";
+          }
+          if (defTag) defTag.style.display = "block";
+          stEl.textContent = "Built-in Default Logo (v" + escapeHtml((b && b.logo_version) || 0) + ")";
+          metaEl.textContent = b && b.updated_at
+            ? "Last updated " + formatDate(b.updated_at) + (b.updated_by ? " by " + b.updated_by : "")
+            : "No custom logo uploaded — clients display the built-in ANPR Sentinel emblem.";
+          if (resetBtn) resetBtn.disabled = true;
+        }
+      }
+
+      const brandingForm = document.getElementById("branding-logo-form");
+      if (brandingForm) {
+        brandingForm.addEventListener("submit", async function (evt) {
+          evt.preventDefault();
+          const fileIn = document.getElementById("branding-logo-file");
+          const btn = document.getElementById("branding-logo-upload-btn");
+          const file = fileIn && fileIn.files && fileIn.files[0];
+          if (!file) {
+            showToast("Please select a PNG, JPEG, or WebP logo file first.", "error");
+            return;
+          }
+          if (file.size > 2 * 1024 * 1024) {
+            showToast("Logo file exceeds the 2 MB maximum limit.", "error");
+            return;
+          }
+          const fd = new FormData();
+          fd.append("logo", file, file.name);
+          btn.disabled = true;
+          btn.textContent = "Uploading...";
+          try {
+            const res = await apiFetch("/api/v1/admin/branding/logo", {
+              method: "POST",
+              body: fd,
+            });
+            fileIn.value = "";
+            if (res && res.branding) renderAdminBranding(res.branding);
+            loadAuditLog().catch(function () { });
+            showToast("Updated application logo live (v" + ((res && res.branding && res.branding.logo_version) || "?") + ").", "success");
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "Upload New Logo";
+          }
+        });
+      }
+
+      const brandingResetBtn = document.getElementById("branding-logo-reset-btn");
+      if (brandingResetBtn) {
+        brandingResetBtn.addEventListener("click", async function () {
+          if (!window.confirm("Reset the application sidebar logo back to the built-in default for all clients?")) {
+            return;
+          }
+          brandingResetBtn.disabled = true;
+          try {
+            const res = await apiFetch("/api/v1/admin/branding/logo", { method: "DELETE" });
+            if (res && res.branding) renderAdminBranding(res.branding);
+            loadAuditLog().catch(function () { });
+            showToast("Reset application branding logo back to default.", "success");
+          } catch (err) {
+            brandingResetBtn.disabled = false;
+            if (err.message !== "Session expired") showToast(err.message, "error");
           }
         });
       }

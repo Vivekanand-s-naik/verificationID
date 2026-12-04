@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import smtplib
+import struct
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -39,6 +40,9 @@ CLIENT_LICENSE_RECHECK_INTERVAL_SECONDS = 3600
 ONLINE_GRACE_MARGIN_SECONDS = 300
 SCREENSHOT_RATE_LIMIT_MINUTES = 10
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_BRANDING_LOGO_BYTES = 2 * 1024 * 1024  # 2 MB
+MIN_BRANDING_LOGO_DIM = 32
+MAX_BRANDING_LOGO_DIM = 2048
 CONTACT_MESSAGE_RATE_LIMIT_MINUTES = 2
 MAX_CONTACT_MESSAGE_CHARS = 1500
 MAX_DIRECT_MESSAGE_CHARS = 2000
@@ -392,6 +396,24 @@ def init_db():
                 )
             """)
 
+            # Server-managed application branding / sidebar logo (singleton id=1, survives Render deploys)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS app_branding (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    logo_version INTEGER NOT NULL DEFAULT 0,
+                    has_custom_logo BOOLEAN NOT NULL DEFAULT FALSE,
+                    image_data TEXT,
+                    content_type TEXT,
+                    filename TEXT,
+                    width INTEGER,
+                    height INTEGER,
+                    size_bytes INTEGER,
+                    logo_sha256 TEXT,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_by TEXT NOT NULL DEFAULT 'system'
+                )
+            """)
+
             # Two-way client-to-owner support/contact messages (separate from payment_submissions)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS contact_messages (
@@ -497,6 +519,7 @@ def init_db():
 
             _seed_default_plans(cur)
             _seed_default_system_settings(cur)
+            _seed_default_branding(cur)
             _seed_initial_owner_user(cur)
 
 
@@ -587,6 +610,192 @@ def _seed_default_system_settings(cur) -> None:
         """,
         (str(TRIAL_DAYS), _utc_now()),
     )
+
+
+def _seed_default_branding(cur) -> None:
+    """Seed singleton app_branding row (id=1) once without overwriting uploaded logos."""
+    cur.execute(
+        """
+        INSERT INTO app_branding (id, logo_version, has_custom_logo, updated_at, updated_by)
+        VALUES (1, 0, FALSE, %s, 'system')
+        ON CONFLICT (id) DO NOTHING
+        """,
+        (_utc_now(),),
+    )
+
+
+def _parse_image_dimensions(raw: bytes, mime: str) -> tuple[int, int] | None:
+    """
+    Pure-Python image dimension parser for PNG, JPEG, and WebP headers
+    (zero extra runtime dependencies; prevents malformed/corrupt uploads).
+    """
+    try:
+        if mime == "image/png":
+            if len(raw) < 24 or raw[12:16] != b"IHDR":
+                return None
+            w, h = struct.unpack(">II", raw[16:24])
+            return (int(w), int(h)) if (w > 0 and h > 0) else None
+
+        if mime == "image/jpeg":
+            if len(raw) < 4 or raw[:2] != b"\xff\xd8":
+                return None
+            pos = 2
+            n = len(raw)
+            sof_markers = {
+                0xC0, 0xC1, 0xC2, 0xC3,
+                0xC5, 0xC6, 0xC7,
+                0xC9, 0xCA, 0xCB,
+                0xCD, 0xCE, 0xCF,
+            }
+            while pos < n - 1:
+                if raw[pos] != 0xFF:
+                    pos += 1
+                    continue
+                while pos < n and raw[pos] == 0xFF:
+                    pos += 1
+                if pos >= n:
+                    break
+                marker = raw[pos]
+                pos += 1
+                if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7) or marker == 0x01:
+                    continue
+                if pos + 2 > n:
+                    break
+                seg_len = struct.unpack(">H", raw[pos:pos + 2])[0]
+                if seg_len < 2 or pos + seg_len > n:
+                    break
+                if marker in sof_markers:
+                    if seg_len < 7:
+                        return None
+                    h, w = struct.unpack(">HH", raw[pos + 3:pos + 7])
+                    return (int(w), int(h)) if (w > 0 and h > 0) else None
+                pos += seg_len
+            return None
+
+        if mime == "image/webp":
+            if len(raw) < 30 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+                return None
+            chunk = raw[12:16]
+            if chunk == b"VP8X":
+                w = 1 + int.from_bytes(raw[24:27], "little")
+                h = 1 + int.from_bytes(raw[27:30], "little")
+                return (int(w), int(h)) if (w > 0 and h > 0) else None
+            if chunk == b"VP8 ":
+                if len(raw) < 30 or raw[23:26] != b"\x9d\x01\x2a":
+                    return None
+                w = struct.unpack("<H", raw[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
+                return (int(w), int(h)) if (w > 0 and h > 0) else None
+            if chunk == b"VP8L":
+                if len(raw) < 25 or raw[20] != 0x2F:
+                    return None
+                bits = struct.unpack("<I", raw[21:25])[0]
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return (int(w), int(h)) if (w > 0 and h > 0) else None
+    except Exception:
+        return None
+    return None
+
+
+def _validate_branding_logo_upload(raw: bytes) -> tuple[str, int, int, str]:
+    """Validate uploaded branding logo bytes for format, size (<= 2 MB), and safe dimensions."""
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded logo image is empty.")
+    if len(raw) > MAX_BRANDING_LOGO_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Logo image exceeds the {MAX_BRANDING_LOGO_BYTES // (1024 * 1024)} MB maximum size.",
+        )
+    mime = _detect_image_mime(raw)
+    if mime not in {"image/png", "image/jpeg", "image/webp"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported logo format. Upload a valid PNG, JPEG, or WebP image.",
+        )
+    dims = _parse_image_dimensions(raw, mime)
+    if dims is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not decode logo image dimensions. Upload a valid, non-corrupted PNG, JPEG, or WebP image.",
+        )
+    w, h = dims
+    if not (MIN_BRANDING_LOGO_DIM <= w <= MAX_BRANDING_LOGO_DIM and MIN_BRANDING_LOGO_DIM <= h <= MAX_BRANDING_LOGO_DIM):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Logo dimensions {w}x{h}px are outside the allowed range "
+                f"({MIN_BRANDING_LOGO_DIM}px to {MAX_BRANDING_LOGO_DIM}px)."
+            ),
+        )
+    sha256 = hashlib.sha256(raw).hexdigest()
+    return mime, int(w), int(h), sha256
+
+
+def _fetch_branding_row(cur) -> dict:
+    """Return singleton branding row (or built-in default metadata when unconfigured)."""
+    cur.execute(
+        """
+        SELECT id, logo_version, has_custom_logo, image_data, content_type,
+               filename, width, height, size_bytes, logo_sha256, updated_at, updated_by
+        FROM app_branding
+        WHERE id = 1
+        """
+    )
+    row = cur.fetchone()
+    if row is None:
+        return {
+            "id": 1,
+            "logo_version": 0,
+            "has_custom_logo": False,
+            "image_data": None,
+            "content_type": None,
+            "filename": None,
+            "width": None,
+            "height": None,
+            "size_bytes": None,
+            "logo_sha256": None,
+            "updated_at": None,
+            "updated_by": "system",
+        }
+    return dict(row)
+
+
+def _fetch_branding_summary(cur) -> dict:
+    """Compact branding metadata piggybacked into /api/v1/validate and /api/v1/activate-device."""
+    try:
+        row = _fetch_branding_row(cur)
+        has_custom = bool(row.get("has_custom_logo") and row.get("image_data"))
+        return {
+            "logo_version": int(row.get("logo_version") or 0),
+            "has_custom_logo": has_custom,
+            "logo_sha256": row.get("logo_sha256") if has_custom else None,
+        }
+    except Exception:
+        return {"logo_version": 0, "has_custom_logo": False, "logo_sha256": None}
+
+
+def _serialize_branding_public(row: dict, *, include_data_uri: bool = False) -> dict:
+    has_custom = bool(row.get("has_custom_logo") and row.get("image_data"))
+    version = int(row.get("logo_version") or 0)
+    mime = row.get("content_type") if has_custom else None
+    out = {
+        "logo_version": version,
+        "has_custom_logo": has_custom,
+        "logo_sha256": row.get("logo_sha256") if has_custom else None,
+        "content_type": mime,
+        "filename": row.get("filename") if has_custom else None,
+        "width": int(row["width"]) if (has_custom and row.get("width") is not None) else None,
+        "height": int(row["height"]) if (has_custom and row.get("height") is not None) else None,
+        "size_bytes": int(row["size_bytes"]) if (has_custom and row.get("size_bytes") is not None) else None,
+        "updated_at": _iso_utc(row.get("updated_at")),
+        "updated_by": row.get("updated_by") or "system",
+        "logo_url": f"/api/v1/branding/logo?v={version}" if has_custom else None,
+    }
+    if include_data_uri:
+        b64 = row.get("image_data") if has_custom else None
+        out["image_data_uri"] = f"data:{mime};base64,{b64}" if (b64 and mime) else None
+    return out
 
 
 def _get_configured_trial_days(cur) -> int:
@@ -1760,6 +1969,7 @@ class ValidateResponse(BaseModel):
     broadcasts: list[dict] = []
     offline_lease: dict | None = None
     pending_credential_provisions: list[dict] = []
+    branding: dict | None = None
 
 
 class ActivateDeviceRequest(BaseModel):
@@ -1777,6 +1987,7 @@ class ActivateDeviceResponse(BaseModel):
     offline_lease: dict | None = None
     newly_provisioned: bool = False
     pending_credential_provisions: list[dict] = []
+    branding: dict | None = None
 
 
 class PasswordResetEmailRelayRequest(BaseModel):
@@ -2121,6 +2332,7 @@ def validate(req: ValidateRequest, request: Request):
                     issued_at=now,
                 )
                 pending_creds = _fetch_pending_credential_provisions(cur, req_device_id)
+                branding_summary = _fetch_branding_summary(cur)
                 return ValidateResponse(
                     status="active",
                     expires_at=expires_iso,
@@ -2128,6 +2340,7 @@ def validate(req: ValidateRequest, request: Request):
                     broadcasts=broadcasts,
                     offline_lease=offline_lease,
                     pending_credential_provisions=pending_creds,
+                    branding=branding_summary,
                 )
 
             return ValidateResponse(
@@ -2194,6 +2407,7 @@ def _activate_response_for_existing_row(
             issued_at=now,
         )
         pending_creds = _fetch_pending_credential_provisions(cur, req_device_id)
+        branding_summary = _fetch_branding_summary(cur)
         return ActivateDeviceResponse(
             status="active",
             license_key=lic_key,
@@ -2203,6 +2417,7 @@ def _activate_response_for_existing_row(
             offline_lease=offline_lease,
             newly_provisioned=newly_provisioned,
             pending_credential_provisions=pending_creds,
+            branding=branding_summary,
         )
 
     return ActivateDeviceResponse(
@@ -6094,6 +6309,193 @@ def admin_retarget_held_message(
                 current_dev[:12],
             )
             return {"ok": True, "action": "retarget", "message": updated}
+
+
+# ========================================================== SERVER-MANAGED BRANDING
+@app.get("/api/v1/branding")
+def get_public_branding(response: Response):
+    """
+    Lightweight client-facing endpoint returning the active server-managed logo
+    version, SHA-256 checksum, and download path (no raw image payload in JSON).
+    """
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            row = _fetch_branding_row(cur)
+    payload = _serialize_branding_public(row, include_data_uri=False)
+    etag_sha = (payload.get("logo_sha256") or "default")[:16]
+    response.headers["ETag"] = f'"branding-v{payload["logo_version"]}-{etag_sha}"'
+    response.headers["Cache-Control"] = "no-cache"
+    return payload
+
+
+@app.get("/api/v1/branding/logo")
+def get_public_branding_logo(request: Request):
+    """
+    Serve the active server-managed custom brand logo image bytes with ETag
+    and Content-Type headers. Returns 404 when built-in default logo is active.
+    """
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            row = _fetch_branding_row(cur)
+    if not row.get("has_custom_logo") or not row.get("image_data"):
+        raise HTTPException(status_code=404, detail="No custom brand logo configured; use built-in default.")
+
+    version = int(row.get("logo_version") or 0)
+    sha256 = str(row.get("logo_sha256") or "")
+    etag = f'"branding-logo-v{version}-{sha256[:16]}"'
+    if_none_match = (request.headers.get("if-none-match") or "").strip()
+    if if_none_match and if_none_match == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "public, max-age=300"})
+
+    try:
+        raw_bytes = base64.b64decode(str(row["image_data"]))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Stored branding logo data is invalid.")
+
+    mime = str(row.get("content_type") or "image/png")
+    return Response(
+        content=raw_bytes,
+        media_type=mime,
+        headers={
+            "ETag": etag,
+            "Cache-Control": "public, max-age=300",
+            "X-Branding-Version": str(version),
+            "X-Branding-Sha256": sha256,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/api/v1/admin/branding")
+def admin_get_branding(_auth: dict = Depends(_require_owner_or_token)):
+    """SystemOwner-only branding management state including inline preview data URI."""
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            row = _fetch_branding_row(cur)
+    return _serialize_branding_public(row, include_data_uri=True)
+
+
+@app.post("/api/v1/admin/branding/logo")
+async def admin_upload_branding_logo(
+    logo: UploadFile = File(...),
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    Authenticated SystemOwner-only endpoint to upload or replace the desktop
+    application's sidebar brand logo. Validates real image format (PNG/JPEG/WebP),
+    max size (2 MB), and safe dimensions (32..2048px), persists base64 bytes in
+    Postgres so it survives Render deploys, and increments `logo_version` so
+    existing installations refresh cleanly without rebuilding or reinstalling.
+    """
+    raw_bytes = await logo.read(MAX_BRANDING_LOGO_BYTES + 1)
+    mime, width, height, sha256 = _validate_branding_logo_upload(raw_bytes)
+    safe_name = Path(str(logo.filename or "brand_logo.png")).name[:120]
+    b64_data = base64.b64encode(raw_bytes).decode("ascii")
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            _seed_default_branding(cur)
+            cur.execute("SELECT logo_version FROM app_branding WHERE id = 1 FOR UPDATE")
+            existing = cur.fetchone()
+            new_version = int((existing or {}).get("logo_version") or 0) + 1
+            cur.execute(
+                """
+                UPDATE app_branding
+                SET logo_version = %s,
+                    has_custom_logo = TRUE,
+                    image_data = %s,
+                    content_type = %s,
+                    filename = %s,
+                    width = %s,
+                    height = %s,
+                    size_bytes = %s,
+                    logo_sha256 = %s,
+                    updated_at = %s,
+                    updated_by = %s
+                WHERE id = 1
+                """,
+                (
+                    new_version,
+                    b64_data,
+                    mime,
+                    safe_name,
+                    width,
+                    height,
+                    len(raw_bytes),
+                    sha256,
+                    now,
+                    actor,
+                ),
+            )
+            _record_license_audit(
+                cur,
+                license_key="SYSTEM",
+                action="branding_logo_updated",
+                actor=actor,
+                note=f"Uploaded branding logo v{new_version}: {safe_name} ({width}x{height}, {len(raw_bytes)}B, {mime})",
+            )
+            updated_row = _fetch_branding_row(cur)
+
+    logger.info(
+        "[BRANDING LOGO UPDATED] actor=%s version=%s file=%s dims=%sx%s bytes=%d sha256=%s",
+        actor,
+        new_version,
+        safe_name,
+        width,
+        height,
+        len(raw_bytes),
+        sha256[:12],
+    )
+    return {"ok": True, "branding": _serialize_branding_public(updated_row, include_data_uri=True)}
+
+
+@app.delete("/api/v1/admin/branding/logo")
+def admin_reset_branding_logo(auth: dict = Depends(_require_owner_or_token)):
+    """
+    Authenticated SystemOwner-only endpoint to reset application branding back to
+    the built-in default logo. Increments `logo_version` so existing clients
+    detect the reset and switch back to the default asset cleanly.
+    """
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            _seed_default_branding(cur)
+            cur.execute("SELECT logo_version FROM app_branding WHERE id = 1 FOR UPDATE")
+            existing = cur.fetchone()
+            new_version = int((existing or {}).get("logo_version") or 0) + 1
+            cur.execute(
+                """
+                UPDATE app_branding
+                SET logo_version = %s,
+                    has_custom_logo = FALSE,
+                    image_data = NULL,
+                    content_type = NULL,
+                    filename = NULL,
+                    width = NULL,
+                    height = NULL,
+                    size_bytes = NULL,
+                    logo_sha256 = NULL,
+                    updated_at = %s,
+                    updated_by = %s
+                WHERE id = 1
+                """,
+                (new_version, now, actor),
+            )
+            _record_license_audit(
+                cur,
+                license_key="SYSTEM",
+                action="branding_logo_reset",
+                actor=actor,
+                note=f"Reset application branding logo back to built-in default (v{new_version})",
+            )
+            updated_row = _fetch_branding_row(cur)
+
+    logger.info("[BRANDING LOGO RESET] actor=%s version=%s", actor, new_version)
+    return {"ok": True, "branding": _serialize_branding_public(updated_row, include_data_uri=True)}
 
 
 @app.get("/", include_in_schema=False)

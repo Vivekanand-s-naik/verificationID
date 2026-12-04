@@ -51,6 +51,7 @@ class FakePostgresDB:
         self.broadcast_messages: list[dict] = []
         self.broadcast_acks: set[tuple[int, str]] = set()
         self.system_settings: dict[str, dict] = {}
+        self.app_branding: dict | None = None
         self.contact_messages: list[dict] = []
         self.remote_credential_provisions: list[dict] = []
         self.device_rbac_accounts: dict[tuple[str, str], dict] = {}
@@ -690,6 +691,75 @@ class _FakeCursor:
         if "FROM system_settings ORDER BY key ASC" in norm:
             rows = [dict(self.db.system_settings[k]) for k in sorted(self.db.system_settings)]
             self._rows = rows
+            return
+
+        if norm.startswith("INSERT INTO app_branding"):
+            upd_at = params[0]
+            if self.db.app_branding is None:
+                self.db.app_branding = {
+                    "id": 1,
+                    "logo_version": 0,
+                    "has_custom_logo": False,
+                    "image_data": None,
+                    "content_type": None,
+                    "filename": None,
+                    "width": None,
+                    "height": None,
+                    "size_bytes": None,
+                    "logo_sha256": None,
+                    "updated_at": upd_at,
+                    "updated_by": "system",
+                }
+                self.rowcount = 1
+            return
+
+        if "FROM app_branding WHERE id = 1" in norm:
+            if self.db.app_branding is not None:
+                self._rows = [dict(self.db.app_branding)]
+            else:
+                self._rows = []
+            return
+
+        if norm.startswith("UPDATE app_branding SET logo_version = %s, has_custom_logo = TRUE"):
+            new_ver, b64_data, mime, fname, width, height, size_bytes, sha256, upd_at, upd_by = params
+            if self.db.app_branding is None:
+                self.db.app_branding = {"id": 1}
+            self.db.app_branding.update({
+                "id": 1,
+                "logo_version": int(new_ver),
+                "has_custom_logo": True,
+                "image_data": b64_data,
+                "content_type": mime,
+                "filename": fname,
+                "width": int(width),
+                "height": int(height),
+                "size_bytes": int(size_bytes),
+                "logo_sha256": sha256,
+                "updated_at": upd_at,
+                "updated_by": upd_by,
+            })
+            self.rowcount = 1
+            return
+
+        if norm.startswith("UPDATE app_branding SET logo_version = %s, has_custom_logo = FALSE"):
+            new_ver, upd_at, upd_by = params
+            if self.db.app_branding is None:
+                self.db.app_branding = {"id": 1}
+            self.db.app_branding.update({
+                "id": 1,
+                "logo_version": int(new_ver),
+                "has_custom_logo": False,
+                "image_data": None,
+                "content_type": None,
+                "filename": None,
+                "width": None,
+                "height": None,
+                "size_bytes": None,
+                "logo_sha256": None,
+                "updated_at": upd_at,
+                "updated_by": upd_by,
+            })
+            self.rowcount = 1
             return
 
         if "FROM contact_messages WHERE device_id = %s ORDER BY received_at DESC LIMIT 1" in norm:
@@ -3488,6 +3558,146 @@ def test_phase16_contact_message_attachment_hardening_no_500_on_nul_savepoint_or
     assert r_tg.status_code == 200, r_tg.text
     assert r_tg.json()["ok"] is True
     assert r_tg.json()["telegram_notified"] is True
+
+
+def _make_valid_png_with_dims(width: int, height: int) -> bytes:
+    """Build a minimal valid PNG header+IDAT+IEND with arbitrary dimensions (pure Python, zero Pillow)."""
+    import struct
+    import zlib
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_scanlines = b"".join(b"\x00" + (b"\xf5\x9e\x0b" * width) for _ in range(height))
+    idat = zlib.compress(raw_scanlines)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", idat)
+        + _chunk(b"IEND", b"")
+    )
+
+
+def test_section14_server_managed_branding_auth_validation_versioning_and_reset(env_client):
+    """
+    Section 14 Server-Managed Branding verification:
+      1. Unauthenticated upload / reset / admin-get requests are strictly rejected (401/403).
+      2. Invalid MIME (non-image), oversized (>2 MB), tiny (<32px), and huge (>2048px)
+         uploads are rejected with 400/413.
+      3. Authenticated SystemOwner uploads valid PNG -> logo_version increments,
+         GET /api/v1/branding & GET /api/v1/branding/logo return exact bytes + ETag/304,
+         and POST /api/v1/validate piggybacks `branding.logo_version`.
+      4. Uploading a replacement logo increments logo_version again so existing clients
+         refresh live without rebuilding or reinstalling.
+      5. DELETE /api/v1/admin/branding/logo resets to built-in default (404 on /logo,
+         logo_version incremented, audit logged).
+    """
+    client, db = env_client
+    headers = {"X-Admin-Token": "test-admin-secret"}
+    png_v1 = _make_valid_png_with_dims(64, 76)
+    png_v2 = _make_valid_png_with_dims(96, 112)
+
+    # Default state before any upload
+    r_pub0 = client.get("/api/v1/branding")
+    assert r_pub0.status_code == 200
+    b0 = r_pub0.json()
+    assert b0["logo_version"] == 0
+    assert b0["has_custom_logo"] is False
+    assert client.get("/api/v1/branding/logo").status_code == 404
+
+    # 1. Unauthenticated admin branding requests MUST be rejected
+    assert client.get("/api/v1/admin/branding").status_code in (401, 403)
+    assert client.post(
+        "/api/v1/admin/branding/logo",
+        files={"logo": ("brand.png", png_v1, "image/png")},
+    ).status_code in (401, 403)
+    assert client.delete("/api/v1/admin/branding/logo").status_code in (401, 403)
+
+    # 2. Invalid file type, 1x1 tiny dimensions, >2048px dimensions, and >2 MB rejected
+    assert client.post(
+        "/api/v1/admin/branding/logo",
+        headers=headers,
+        files={"logo": ("evil.txt", b"hello not an image", "text/plain")},
+    ).status_code == 400
+    assert client.post(
+        "/api/v1/admin/branding/logo",
+        headers=headers,
+        files={"logo": ("tiny.png", PNG_1X1, "image/png")},
+    ).status_code == 400
+    assert client.post(
+        "/api/v1/admin/branding/logo",
+        headers=headers,
+        files={"logo": ("huge.png", _make_valid_png_with_dims(2500, 100), "image/png")},
+    ).status_code == 400
+    assert client.post(
+        "/api/v1/admin/branding/logo",
+        headers=headers,
+        files={"logo": ("big.png", png_v1 + b"\x00" * (2 * 1024 * 1024 + 100), "image/png")},
+    ).status_code == 413
+
+    # 3. Authenticated upload v1 succeeds and updates public + validate endpoints
+    r_up1 = client.post(
+        "/api/v1/admin/branding/logo",
+        headers=headers,
+        files={"logo": ("company_v1.png", png_v1, "image/png")},
+    )
+    assert r_up1.status_code == 200, r_up1.text
+    b1 = r_up1.json()["branding"]
+    assert b1["logo_version"] == 1
+    assert b1["has_custom_logo"] is True
+    assert b1["width"] == 64 and b1["height"] == 76
+    assert b1["image_data_uri"].startswith("data:image/png;base64,")
+
+    r_pub1 = client.get("/api/v1/branding")
+    assert r_pub1.status_code == 200
+    assert r_pub1.json()["logo_version"] == 1
+    assert r_pub1.json()["has_custom_logo"] is True
+
+    r_img1 = client.get("/api/v1/branding/logo")
+    assert r_img1.status_code == 200
+    assert r_img1.content == png_v1
+    assert r_img1.headers["content-type"] == "image/png"
+    etag1 = r_img1.headers["etag"]
+    assert client.get("/api/v1/branding/logo", headers={"If-None-Match": etag1}).status_code == 304
+
+    # Validate response piggybacks compact branding metadata
+    r_val = client.post(
+        "/api/v1/validate",
+        json={"license_key": "VIVEK-ANPR-0001", "device_id": "dev-brand-123456", "app_version": "1.2.0"},
+    )
+    assert r_val.status_code == 200
+    v_body = r_val.json()
+    assert v_body["status"] == "active"
+    assert v_body["branding"]["logo_version"] == 1
+    assert v_body["branding"]["has_custom_logo"] is True
+    assert v_body["branding"]["logo_sha256"] == b1["logo_sha256"]
+
+    # 4. Replacement upload v2 increments version and serves new bytes
+    r_up2 = client.post(
+        "/api/v1/admin/branding/logo",
+        headers=headers,
+        files={"logo": ("company_v2.png", png_v2, "image/png")},
+    )
+    assert r_up2.status_code == 200
+    assert r_up2.json()["branding"]["logo_version"] == 2
+    assert client.get("/api/v1/branding/logo").content == png_v2
+
+    # 5. Admin reset reverts cleanly to built-in default (v3)
+    r_del = client.delete("/api/v1/admin/branding/logo", headers=headers)
+    assert r_del.status_code == 200
+    assert r_del.json()["branding"]["logo_version"] == 3
+    assert r_del.json()["branding"]["has_custom_logo"] is False
+    assert client.get("/api/v1/branding/logo").status_code == 404
+    assert any(a["action"] == "branding_logo_updated" for a in db.audit_log)
+    assert any(a["action"] == "branding_logo_reset" for a in db.audit_log)
+
+    # Admin dashboard HTML includes branding management card
+    dash_html = (Path(__file__).resolve().parent / "admin_ui" / "dashboard.html").read_text(encoding="utf-8")
+    assert "branding-logo-form" in dash_html
+    assert "/api/v1/admin/branding/logo" in dash_html
+
 
 
 
