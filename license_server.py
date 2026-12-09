@@ -2506,6 +2506,16 @@ class AdminRollbackEntitlementRequest(BaseModel):
     note: str | None = None
 
 
+class TamperReportRequest(BaseModel):
+    license_key: str
+    device_id: str
+    app_version: str = ""
+    tamper_type: str = "unknown"
+    detail: str = ""
+    binary_sha256: str | None = None
+    detected_at_utc: str | None = None
+
+
 class SyncSystemPolicyRequest(BaseModel):
     license_key: str
     device_id: str
@@ -8095,7 +8105,7 @@ def admin_get_license_entitlement(
                 SELECT id, license_key, action, actor, note, created_at
                 FROM license_audit_log
                 WHERE license_key = %s
-                  AND action IN ('entitlement_updated', 'entitlement_rollback', 'suspended', 'revoked', 'reactivated', 'client_tamper_alert')
+                  AND action IN ('entitlement_updated', 'entitlement_rollback', 'suspended', 'revoked', 'reactivated', 'client_tamper_alert', 'client_tamper_detected', 'tamper_auto_suspended', 'tamper_auto_revoked')
                 ORDER BY created_at DESC, id DESC
                 LIMIT 25
                 """,
@@ -8376,6 +8386,179 @@ def admin_rollback_license_entitlement(
         "effective_features": bundle["features"],
         "effective_limits": bundle["limits"],
         "updated_at": now.isoformat(),
+    }
+
+
+_TAMPER_REPORT_ATTEMPTS: dict[str, list[float]] = {}
+TAMPER_REPORT_RATE_LIMIT_MAX = 30
+TAMPER_REPORT_RATE_LIMIT_WINDOW_SECONDS = 60
+
+
+@app.post("/api/v1/security/tamper-report")
+def report_client_tamper(
+    req: TamperReportRequest,
+    request: Request,
+    x_license_key: str | None = Header(default=None),
+    x_device_id: str | None = Header(default=None),
+):
+    """
+    Bound-device tamper-evidence reporting endpoint.
+    Records an immutable audit event, surfaces the alert in the Admin Control Panel,
+    and optionally applies server-side `TAMPER_AUTO_ACTION` (`audit` | `suspend` | `revoke`).
+    """
+    ip = _client_ip(request)
+    now_m = time.monotonic()
+    recent = [ts for ts in _TAMPER_REPORT_ATTEMPTS.get(ip, []) if ts > now_m - TAMPER_REPORT_RATE_LIMIT_WINDOW_SECONDS]
+    if len(recent) >= TAMPER_REPORT_RATE_LIMIT_MAX:
+        raise HTTPException(status_code=429, detail="Too many tamper reports from this IP.")
+    recent.append(now_m)
+    _TAMPER_REPORT_ATTEMPTS[ip] = recent
+
+    lic_key = (req.license_key or "").strip()
+    dev_id = (req.device_id or "").strip()
+    if not lic_key or len(dev_id) < 4:
+        raise HTTPException(status_code=400, detail="license_key and valid device_id are required.")
+    if x_license_key and x_license_key.strip() != lic_key:
+        raise HTTPException(status_code=403, detail="Header X-License-Key does not match body.")
+    if x_device_id and x_device_id.strip() != dev_id:
+        raise HTTPException(status_code=403, detail="Header X-Device-Id does not match body.")
+
+    t_type = (req.tamper_type or "unknown").strip().lower()[:64] or "unknown"
+    t_detail = (req.detail or "").strip()[:420]
+    t_sha = (req.binary_sha256 or "").strip()[:128] or None
+    app_ver = (req.app_version or "").strip()[:64] or None
+    now = _utc_now()
+    summary_text = f"[{t_type}] {t_detail}" + (f" (sha256={t_sha[:16]})" if t_sha else "")
+    summary_text = summary_text[:500]
+
+    auto_action = (os.environ.get("TAMPER_AUTO_ACTION") or "audit").strip().lower()
+    if auto_action not in ("audit", "suspend", "revoke"):
+        auto_action = "audit"
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT license_key, status, device_id, plan, expires_at, has_paid_renewal FROM licenses WHERE license_key = %s FOR UPDATE",
+                (lic_key,),
+            )
+            lic = cur.fetchone()
+            if lic is None:
+                raise HTTPException(status_code=403, detail="License key not recognized.")
+            bound_dev = (lic.get("device_id") or "").strip()
+            if bound_dev and bound_dev != dev_id:
+                raise HTTPException(status_code=403, detail="Device ID does not match bound license.")
+
+            prev_status = (lic.get("status") or "active").strip().lower()
+            plan = (lic.get("plan") or "trial").strip().lower()
+            exp = _as_utc(lic.get("expires_at"))
+            has_paid = bool(lic.get("has_paid_renewal", False))
+
+            # Surface tamper alert in license_entitlements (visible in Admin Control Panel)
+            existing_ent = _fetch_license_entitlement_row(cur, lic_key)
+            if existing_ent is None:
+                cur.execute(
+                    """
+                    INSERT INTO license_entitlements (
+                        license_key, commercial_tier, entitlement_version,
+                        feature_overrides_json, limit_overrides_json,
+                        updated_at, updated_by, applied_version, applied_sha256,
+                        last_synced_at, client_app_version, last_tamper_alert, last_tamper_at
+                    )
+                    VALUES (%s, %s, %s, '{}', '{}', %s, 'system', %s, %s, %s, %s, %s, %s)
+                    """,
+                    (lic_key, "complete", 1, now, None, None, now, app_ver, summary_text, now),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE license_entitlements
+                    SET applied_version = %s,
+                        applied_sha256 = %s,
+                        last_synced_at = %s,
+                        client_app_version = %s,
+                        last_tamper_alert = %s,
+                        last_tamper_at = %s
+                    WHERE license_key = %s
+                    """,
+                    (
+                        existing_ent.get("applied_version"),
+                        existing_ent.get("applied_sha256"),
+                        now,
+                        app_ver or existing_ent.get("client_app_version"),
+                        summary_text,
+                        now,
+                        lic_key,
+                    ),
+                )
+
+            _record_license_audit(
+                cur,
+                license_key=lic_key,
+                action="client_tamper_detected",
+                actor=f"device:{dev_id[:12]}",
+                previous_plan=plan,
+                new_plan=plan,
+                previous_expires_at=exp,
+                new_expires_at=exp,
+                previous_has_paid_renewal=has_paid,
+                new_has_paid_renewal=has_paid,
+                note=f"Client tamper report: {summary_text}",
+            )
+
+            applied_action = "audit"
+            resulting_status = prev_status
+            if auto_action == "suspend" and prev_status == "active":
+                cur.execute("UPDATE licenses SET status = 'suspended' WHERE license_key = %s", (lic_key,))
+                resulting_status = "suspended"
+                applied_action = "suspended"
+                _record_license_audit(
+                    cur,
+                    license_key=lic_key,
+                    action="tamper_auto_suspended",
+                    actor="system:tamper-policy",
+                    previous_plan=plan,
+                    new_plan=plan,
+                    previous_expires_at=exp,
+                    new_expires_at=exp,
+                    previous_has_paid_renewal=has_paid,
+                    new_has_paid_renewal=has_paid,
+                    note=f"Auto-suspended on tamper report ({t_type}): {t_detail}",
+                )
+            elif auto_action == "revoke" and prev_status != "revoked":
+                cur.execute("UPDATE licenses SET status = 'revoked' WHERE license_key = %s", (lic_key,))
+                resulting_status = "revoked"
+                applied_action = "revoked"
+                _record_license_audit(
+                    cur,
+                    license_key=lic_key,
+                    action="tamper_auto_revoked",
+                    actor="system:tamper-policy",
+                    previous_plan=plan,
+                    new_plan=plan,
+                    previous_expires_at=exp,
+                    new_expires_at=exp,
+                    previous_has_paid_renewal=has_paid,
+                    new_has_paid_renewal=has_paid,
+                    note=f"Auto-revoked on tamper report ({t_type}): {t_detail}",
+                )
+
+    logger.warning(
+        "[CLIENT TAMPER REPORT] key=%s device=%s type=%s action=%s status=%s detail=%s",
+        lic_key,
+        dev_id[:12],
+        t_type,
+        applied_action,
+        resulting_status,
+        t_detail[:180],
+    )
+    return {
+        "ok": True,
+        "recorded": True,
+        "license_key": lic_key,
+        "tamper_type": t_type,
+        "server_action": applied_action,
+        "license_status": resulting_status,
+        "recorded_at": now.isoformat(),
     }
 
 

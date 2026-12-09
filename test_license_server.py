@@ -1403,6 +1403,9 @@ class _FakeCursor:
                 "revoked",
                 "reactivated",
                 "client_tamper_alert",
+                "client_tamper_detected",
+                "tamper_auto_suspended",
+                "tamper_auto_revoked",
             }
             matches = [
                 dict(r) for r in self.db.audit_log

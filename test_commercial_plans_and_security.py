@@ -350,3 +350,73 @@ def test_admin_dashboard_html_contains_commercial_plans_and_suspend_ui():
         "/api/v1/admin/entitlements/",
     ):
         assert marker in html_text, f"Missing expected dashboard marker: {marker}"
+
+
+def test_security_tamper_report_endpoint_audit_suspend_revoke_and_spoof_rejection(commercial_env, monkeypatch):
+    client, db, _pub_b64, _pub_key = commercial_env
+    srv._TAMPER_REPORT_ATTEMPTS.clear()
+
+    # 1. Spoofed device_id rejected (403) — cannot trigger tamper revocation on another customer's key!
+    spoof = client.post(
+        "/api/v1/security/tamper-report",
+        json={
+            "license_key": "CUST-BASIC-001",
+            "device_id": "WRONG-ATTACKER-DEV",
+            "tamper_type": "binary_modified",
+            "detail": "Spoof attempt",
+        },
+    )
+    assert spoof.status_code == 403
+    assert db.licenses["CUST-BASIC-001"]["status"] == "active"
+
+    # 2. Default TAMPER_AUTO_ACTION='audit' records audit + Admin Panel tamper alert without revoking
+    monkeypatch.setenv("TAMPER_AUTO_ACTION", "audit")
+    r_aud = client.post(
+        "/api/v1/security/tamper-report",
+        json={
+            "license_key": "CUST-BASIC-001",
+            "device_id": "DEV-BASIC-AAA111",
+            "app_version": "1.3.3",
+            "tamper_type": "config_hmac_mismatch",
+            "detail": "Manual JSON edit detected on local_settings.json",
+        },
+        headers={"X-License-Key": "CUST-BASIC-001", "X-Device-Id": "DEV-BASIC-AAA111"},
+    )
+    assert r_aud.status_code == 200
+    assert r_aud.json()["server_action"] == "audit"
+    assert r_aud.json()["license_status"] == "active"
+    assert any(a["action"] == "client_tamper_detected" for a in db.audit_log)
+    det = client.get("/api/v1/admin/entitlements/CUST-BASIC-001", headers=ADMIN_HDR).json()
+    assert "config_hmac_mismatch" in det["entitlement"]["last_tamper_alert"]
+
+    # 3. TAMPER_AUTO_ACTION='suspend' suspends license server-side automatically
+    monkeypatch.setenv("TAMPER_AUTO_ACTION", "suspend")
+    r_susp = client.post(
+        "/api/v1/security/tamper-report",
+        json={
+            "license_key": "CUST-DUAL-002",
+            "device_id": "DEV-DUAL-BBB222",
+            "tamper_type": "license_hook_patched",
+            "detail": "verify_license bytecode mismatch",
+        },
+    )
+    assert r_susp.status_code == 200
+    assert r_susp.json()["server_action"] == "suspended"
+    assert r_susp.json()["license_status"] == "suspended"
+    assert db.licenses["CUST-DUAL-002"]["status"] == "suspended"
+
+    # 4. TAMPER_AUTO_ACTION='revoke' revokes license server-side immediately
+    monkeypatch.setenv("TAMPER_AUTO_ACTION", "revoke")
+    r_rev = client.post(
+        "/api/v1/security/tamper-report",
+        json={
+            "license_key": "CUST-COMP-003",
+            "device_id": "DEV-COMP-CCC333",
+            "tamper_type": "binary_integrity_failed",
+            "detail": "ANPR_GateSystem.exe SHA-256 mismatch",
+        },
+    )
+    assert r_rev.status_code == 200
+    assert r_rev.json()["server_action"] == "revoked"
+    assert r_rev.json()["license_status"] == "revoked"
+    assert db.licenses["CUST-COMP-003"]["status"] == "revoked"
