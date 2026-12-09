@@ -339,9 +339,61 @@ def test_secret_redaction_validation_reset_and_non_secret_copy(env_ctx):
     assert rst.json()["policy_version"] == 2
     assert rst.json()["rules"] == {}
 
-    # Dashboard HTML includes Engine Control UI hooks
+    # Dashboard HTML includes Engine Control UI hooks, signing diagnostics, and direct target-value editing
     dash = (srv.ADMIN_UI_DIR / "dashboard.html").read_text(encoding="utf-8")
     assert "tab-engine-control-btn" in dash
     assert "panel-engine-control" in dash
     assert "ec-save-policy-btn" in dash
     assert 'data-lic-action="engine-control"' in dash
+    assert "ec-signing-status-banner" in dash
+    assert "cp-signing-status-banner" in dash
+    assert 'mode !== "locked"' in dash
+
+
+def test_ed25519_signing_status_diagnostics(env_ctx, monkeypatch):
+    client = env_ctx["client"]
+    hdr = env_ctx["admin_headers"]
+    pub_b64 = env_ctx["pub_b64"]
+
+    # 1. With LICENSE_SIGNING_PRIVATE_KEY_B64 set -> reports configured + exact public key
+    cat = client.get("/api/v1/admin/system-policy/catalog", headers=hdr).json()
+    assert cat["signing_configured"] is True
+    assert cat["signing_public_key_b64"] == pub_b64
+    assert cat["signing_warning"] is None
+
+    cp_cat = client.get("/api/v1/admin/commercial-packages/catalog", headers=hdr).json()
+    assert cp_cat["signing_configured"] is True
+    assert cp_cat["signing_public_key_b64"] == pub_b64
+
+    put_ok = client.put(
+        "/api/v1/admin/system-policies/LIC-CUST-A",
+        headers=hdr,
+        json={"rules": {"detection_confidence": {"mode": "enforced", "value": 0.4}}},
+    ).json()
+    assert put_ok["signing_configured"] is True
+    assert put_ok["signing_public_key_b64"] == pub_b64
+
+    sync_signed = client.post(
+        "/api/v1/system-policy/sync",
+        json={"license_key": "LIC-CUST-A", "device_id": "device-alpha-0001", "app_version": "1.3.3"},
+    ).json()
+    assert sync_signed["signing_configured"] is True
+    assert sync_signed["signed_policy"] is not None
+
+    # 2. Without LICENSE_SIGNING_PRIVATE_KEY_B64 -> honestly flags missing signing key everywhere
+    monkeypatch.delenv("LICENSE_SIGNING_PRIVATE_KEY_B64", raising=False)
+    cat_no = client.get("/api/v1/admin/system-policy/catalog", headers=hdr).json()
+    assert cat_no["signing_configured"] is False
+    assert cat_no["signing_public_key_b64"] is None
+    assert "LICENSE_SIGNING_PRIVATE_KEY_B64" in (cat_no["signing_warning"] or "")
+
+    det_no = client.get("/api/v1/admin/system-policies/LIC-CUST-A", headers=hdr).json()
+    assert det_no["signing_configured"] is False
+
+    sync_no = client.post(
+        "/api/v1/system-policy/sync",
+        json={"license_key": "LIC-CUST-A", "device_id": "device-alpha-0001", "app_version": "1.3.3"},
+    ).json()
+    assert sync_no["signing_configured"] is False
+    assert sync_no["signed_policy"] is None
+

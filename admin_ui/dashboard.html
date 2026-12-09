@@ -2225,6 +2225,7 @@
           </div>
           <span class="badge badge-owner">System Owner</span>
         </div>
+        <div id="ec-signing-status-banner" class="hidden" style="margin-top:8px; padding:9px 12px; border-radius:var(--radius-sm); font-size:0.8rem;"></div>
       </div>
 
       <div class="ec-layout">
@@ -2336,6 +2337,7 @@
           </div>
           <button type="button" id="cp-refresh-btn" class="btn btn-sm">Refresh Plans</button>
         </div>
+        <div id="cp-signing-status-banner" class="hidden" style="margin:8px 0 12px 0; padding:9px 12px; border-radius:var(--radius-sm); font-size:0.8rem;"></div>
         <div id="cp-packages-container" class="cp-pkg-grid">
           <div class="empty-state">Loading commercial packages...</div>
         </div>
@@ -5678,9 +5680,35 @@
         el.textContent = "Draft: " + enforced + " enforced · " + locked + " locked · " + rec + " pushed · " + restricted + " restricted";
       }
 
-      async function ecEnsureCatalog() {
-        if (ecState.catalog) return ecState.catalog;
+      function renderSigningStatusBanner(elId, info) {
+        const el = document.getElementById(elId);
+        if (!el || !info) return;
+        if (info.signing_configured) {
+          el.style.border = "1px solid rgba(22,163,74,0.35)";
+          el.style.background = "rgba(22,163,74,0.08)";
+          el.style.color = "#15803d";
+          el.innerHTML =
+            '<strong>Ed25519 Policy Signing: Active</strong> · Public Key: <span class="mono">' +
+            escapeHtml(info.signing_public_key_b64 || "") +
+            '</span> — Clients verify this signature and apply enforced System / Engine changes automatically without client permission.';
+          el.classList.remove("hidden");
+        } else {
+          el.style.border = "1px solid #dc2626";
+          el.style.background = "rgba(220,38,38,0.09)";
+          el.style.color = "#b91c1c";
+          el.innerHTML =
+            '<strong>Ed25519 Signing Key Not Configured on Server:</strong> Set <span class="mono">LICENSE_SIGNING_PRIVATE_KEY_B64</span> in your server (Render) Environment Variables to match the client\'s <span class="mono">PROD_LICENSE_PUBLIC_KEY_B64</span> and redeploy. Until configured, ANPR Gate clients will reject unsigned remote policies (<span class="mono">Unsigned policy rejected</span>).';
+          el.classList.remove("hidden");
+        }
+      }
+
+      async function ecEnsureCatalog(forceRefresh) {
+        if (ecState.catalog && !forceRefresh) {
+          renderSigningStatusBanner("ec-signing-status-banner", ecState.catalog);
+          return ecState.catalog;
+        }
         ecState.catalog = await apiFetch("/api/v1/admin/system-policy/catalog");
+        renderSigningStatusBanner("ec-signing-status-banner", ecState.catalog);
         return ecState.catalog;
       }
 
@@ -5770,7 +5798,7 @@
 
       async function loadEngineControlList() {
         if (!(state.session && state.session.is_owner)) return;
-        await ecEnsureCatalog();
+        await ecEnsureCatalog(true);
         const data = await apiFetch("/api/v1/admin/system-policies");
         ecState.list = data.items || [];
         renderEngineControlList();
@@ -5800,14 +5828,19 @@
 
       function ecBuildValueInputHtml(opt, rule, reportedState) {
         const mode = (rule && rule.mode) || "customer_managed";
-        const editable = (mode === "recommended" || mode === "enforced");
+        // Allow direct editing even from "customer_managed" — modifying any Target Value
+        // immediately promotes that option to "enforced" so the owner can override without friction.
+        const editable = (mode !== "locked");
         const dis = editable ? "" : " disabled";
+        const autoTitle = mode === "customer_managed"
+          ? ' title="Changing this value automatically sets Policy Mode to Enforced (Force &amp; Lock)"'
+          : "";
         const val = (rule && rule.value !== undefined) ? rule.value : ecDefaultTargetValue(opt, reportedState);
 
         if (opt.type === "bool") {
           const chk = val ? " checked" : "";
           return (
-            '<label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; margin:0; cursor:' + (editable ? "pointer" : "not-allowed") + ';">' +
+            '<label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; margin:0; cursor:' + (editable ? "pointer" : "not-allowed") + ';"' + autoTitle + '>' +
             '<input type="checkbox" data-ec-val="' + escapeHtml(opt.key) + '"' + chk + dis + ' />' +
             '<span>' + (val ? "Enabled" : "Disabled") + '</span>' +
             '</label>'
@@ -5819,7 +5852,7 @@
             const sel = String(c) === String(val) ? " selected" : "";
             return '<option value="' + escapeHtml(String(c)) + '"' + sel + '>' + escapeHtml(String(c)) + (opt.unit ? " " + escapeHtml(opt.unit) : "") + '</option>';
           }).join("");
-          return '<select data-ec-val="' + escapeHtml(opt.key) + '"' + dis + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);">' + optionsHtml + '</select>';
+          return '<select data-ec-val="' + escapeHtml(opt.key) + '"' + dis + autoTitle + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);">' + optionsHtml + '</select>';
         }
         if (opt.type === "int" || opt.type === "float") {
           const attrs = [];
@@ -5828,14 +5861,14 @@
           if (opt.step !== null && opt.step !== undefined) attrs.push('step="' + escapeHtml(opt.step) + '"');
           return (
             '<div style="display:flex; align-items:center; gap:5px;">' +
-            '<input type="number" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(val === null || val === undefined ? "" : String(val)) + '" ' + attrs.join(" ") + dis +
+            '<input type="number" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(val === null || val === undefined ? "" : String(val)) + '" ' + attrs.join(" ") + dis + autoTitle +
             ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />' +
             (opt.unit ? '<span style="font-size:0.75rem; color:var(--text-muted); white-space:nowrap;">' + escapeHtml(opt.unit) + '</span>' : '') +
             '</div>'
           );
         }
         if (opt.type === "hhmm") {
-          return '<input type="time" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(val || opt.default || "00:00")) + '"' + dis + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />';
+          return '<input type="time" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(val || opt.default || "00:00")) + '"' + dis + autoTitle + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />';
         }
         if (opt.type === "secret") {
           const hasStored = Boolean(rule && (rule.has_value || (rule.value && rule.value === ecState.catalog.keep_secret_sentinel)));
@@ -5844,13 +5877,13 @@
           const displayVal = (val && val !== ecState.catalog.keep_secret_sentinel) ? val : "";
           return (
             '<div>' +
-            '<input type="password" autocomplete="new-password" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(displayVal) + '" placeholder="' + escapeHtml(ph) + '"' + dis +
+            '<input type="password" autocomplete="new-password" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(displayVal) + '" placeholder="' + escapeHtml(ph) + '"' + dis + autoTitle +
             ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />' +
             '<div style="font-size:0.71rem; color:var(--text-muted); margin-top:2px;">' + escapeHtml(maskedHint) + '</div>' +
             '</div>'
           );
         }
-        return '<input type="text" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(val === null || val === undefined ? "" : val)) + '"' + dis + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />';
+        return '<input type="text" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(val === null || val === undefined ? "" : val)) + '"' + dis + autoTitle + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />';
       }
 
       function renderEngineControlEditor() {
@@ -6147,11 +6180,37 @@
             const key = valEl.dataset.ecVal;
             const opt = ecGetOptionSpec(key);
             if (!opt) return;
-            const rule = ecState.draftRules[key] || { mode: "enforced" };
+            const existingRule = ecState.draftRules[key];
+            const rule = existingRule ? Object.assign({}, existingRule) : { mode: "enforced" };
+            if (!rule.mode || rule.mode === "customer_managed" || rule.mode === "locked") {
+              rule.mode = "enforced";
+            }
             rule.value = ecReadTypedInputValue(opt, valEl);
             ecState.draftRules[key] = rule;
             if (opt.type === "bool" && valEl.nextElementSibling) {
               valEl.nextElementSibling.textContent = rule.value ? "Enabled" : "Disabled";
+            }
+            const rowEl = valEl.closest("[data-ec-opt-row]");
+            if (rowEl) {
+              const modeSelect = rowEl.querySelector('select[data-ec-mode="' + key + '"]');
+              if (modeSelect && modeSelect.value !== rule.mode) {
+                modeSelect.value = rule.mode;
+              }
+              rowEl.classList.toggle("is-enforced", rule.mode === "enforced");
+              rowEl.classList.toggle("is-locked", rule.mode === "locked");
+              const secCard = rowEl.closest("[data-ec-section]");
+              if (secCard) {
+                const secKey = secCard.dataset.ecSection;
+                const allSecOpts = ((ecState.catalog && ecState.catalog.options) || []).filter(function (o) {
+                  return o.section === secKey;
+                });
+                const activeCnt = allSecOpts.filter(function (o) {
+                  const r = ecState.draftRules[o.key];
+                  return r && (r.mode !== "customer_managed" || (r.allowed_values && r.allowed_values.length));
+                }).length;
+                const pillEl = secCard.querySelector(".ec-section-head .count-pill");
+                if (pillEl) pillEl.textContent = activeCnt + "/" + allSecOpts.length;
+              }
             }
             ecSetDirty(true);
             return;
@@ -6260,7 +6319,14 @@
                 expected_version: expectedVer,
               }),
             });
-            showToast("Published policy v" + res.policy_version + " for " + ecState.selectedKey + ".", "success");
+            if (res.signing_configured === false) {
+              showToast(
+                "Published policy v" + res.policy_version + ", but LICENSE_SIGNING_PRIVATE_KEY_B64 is unset on server — clients will reject until configured.",
+                "error"
+              );
+            } else {
+              showToast("Published signed policy v" + res.policy_version + " for " + ecState.selectedKey + ".", "success");
+            }
             await Promise.all([loadEngineControlList(), openEngineControlLicense(ecState.selectedKey), loadAuditLog()]);
           } catch (err) {
             if (err.message !== "Session expired") showToast(err.message, "error");
@@ -6349,6 +6415,7 @@
           apiFetch("/api/v1/admin/entitlements"),
         ]);
         cpState.catalog = cat;
+        renderSigningStatusBanner("cp-signing-status-banner", cat);
         cpState.packages = (pkgsRes && pkgsRes.packages) || [];
         cpState.items = (entsRes && entsRes.items) || [];
         const pill = document.getElementById("commercial-plans-count");

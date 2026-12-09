@@ -1527,6 +1527,34 @@ def _load_ed25519_private_key() -> Ed25519PrivateKey | None:
     return None
 
 
+def _get_ed25519_signing_status() -> dict:
+    """
+    Inspect whether `LICENSE_SIGNING_PRIVATE_KEY_B64` is configured and return the
+    corresponding Ed25519 public key (never private key material) for admin diagnostics.
+    """
+    priv = _load_ed25519_private_key()
+    if priv is None:
+        return {
+            "signing_configured": False,
+            "signing_public_key_b64": None,
+            "signing_warning": (
+                "LICENSE_SIGNING_PRIVATE_KEY_B64 is not configured on this server. "
+                "ANPR Gate clients require Ed25519-signed envelopes and will reject unsigned "
+                "remote System/Engine policies and commercial entitlements until this environment "
+                "variable is set on the server."
+            ),
+        }
+    raw_pub = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    return {
+        "signing_configured": True,
+        "signing_public_key_b64": base64.b64encode(raw_pub).decode("ascii"),
+        "signing_warning": None,
+    }
+
+
 def _sign_offline_lease(
     *,
     license_key: str,
@@ -6627,7 +6655,11 @@ def admin_get_conversation(
             )
             messages = [_serialize_license_message(r) for r in cur.fetchall()]
 
+    signing_info = _get_ed25519_signing_status()
     return {
+        "signing_configured": signing_info["signing_configured"],
+        "signing_public_key_b64": signing_info["signing_public_key_b64"],
+        "signing_warning": signing_info["signing_warning"],
         "license": {
             "license_key": str(lic["license_key"]),
             "label": lic.get("label") or None,
@@ -7251,6 +7283,7 @@ def sync_client_system_policy(
         "updated_by": (pol_row or {}).get("updated_by"),
         "rules": rules,
         "signed_policy": signed_policy,
+        "signing_configured": bool(signed_policy is not None),
         "synced_at": now.isoformat(),
     }
 
@@ -7258,7 +7291,9 @@ def sync_client_system_policy(
 @app.get("/api/v1/admin/system-policy/catalog")
 def admin_get_system_policy_catalog(_auth: dict = Depends(_require_owner_or_token)):
     """SystemOwner-only canonical schema of all remotely manageable System/Engine options."""
-    return export_system_policy_catalog()
+    cat = export_system_policy_catalog()
+    cat.update(_get_ed25519_signing_status())
+    return cat
 
 
 @app.get("/api/v1/admin/system-policies")
@@ -7371,7 +7406,11 @@ def admin_get_license_system_policy(
     pol_sha = (str(pol.get("policy_sha256") or "") if pol else "") or compute_system_policy_sha256(raw_rules)
     run_status, run_label, age_s = _compute_running_status(lic.get("last_seen"), now, online_threshold_s)
 
+    signing_info = _get_ed25519_signing_status()
     return {
+        "signing_configured": signing_info["signing_configured"],
+        "signing_public_key_b64": signing_info["signing_public_key_b64"],
+        "signing_warning": signing_info["signing_warning"],
         "license": {
             "license_key": key,
             "label": lic.get("label") or "",
@@ -7517,6 +7556,7 @@ def admin_update_license_system_policy(
         pol_sha[:12],
         counts,
     )
+    signing_info = _get_ed25519_signing_status()
     return {
         "ok": True,
         "license_key": key,
@@ -7528,6 +7568,7 @@ def admin_update_license_system_policy(
         "note": note_clean or "",
         "updated_at": now.isoformat(),
         "updated_by": actor,
+        **signing_info,
     }
 
 
@@ -7588,6 +7629,7 @@ def admin_reset_license_system_policy(
             )
 
     logger.info("[SYSTEM POLICY RESET] actor=%s key=%s version=%d->%d", actor, key, prev_ver, new_ver)
+    signing_info = _get_ed25519_signing_status()
     return {
         "ok": True,
         "license_key": key,
@@ -7597,6 +7639,7 @@ def admin_reset_license_system_policy(
         "counts": summarize_system_policy_counts({}),
         "updated_at": now.isoformat(),
         "updated_by": actor,
+        **signing_info,
     }
 
 
@@ -7850,7 +7893,9 @@ def sync_client_entitlements(
 
 @app.get("/api/v1/admin/commercial-packages/catalog")
 def admin_get_commercial_catalog(_auth: dict = Depends(_require_owner_or_token)):
-    return export_commercial_catalog_for_ui()
+    cat = export_commercial_catalog_for_ui()
+    cat.update(_get_ed25519_signing_status())
+    return cat
 
 
 @app.get("/api/v1/admin/commercial-packages")
@@ -8121,7 +8166,11 @@ def admin_get_license_entitlement(
         if (applied_ver is not None and int(applied_ver) >= bundle["entitlement_version"])
         else ("pending" if er is not None else "grandfathered")
     )
+    signing_info = _get_ed25519_signing_status()
     return {
+        "signing_configured": signing_info["signing_configured"],
+        "signing_public_key_b64": signing_info["signing_public_key_b64"],
+        "signing_warning": signing_info["signing_warning"],
         "license": {
             "license_key": key,
             "label": lic.get("label") or "",
