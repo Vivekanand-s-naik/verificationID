@@ -136,10 +136,11 @@ def test_admin_auth_and_catalog_completeness(env_ctx):
     body = r.json()
     assert body["schema_version"] == 1
     assert len(body["sections"]) == len(SECTIONS) == 11
-    assert len(body["options"]) == len(OPTIONS) == 93
+    assert len(body["options"]) == len(OPTIONS) == 94
     keys = {o["key"] for o in body["options"]}
     for required_key in (
         "detection_confidence",
+        "clip_burn_plate_overlay",
         "telegram_clip_delivery_enabled",
         "network_monitor_enabled",
         "night_mode",

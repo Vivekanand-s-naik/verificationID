@@ -160,6 +160,8 @@ OPTIONS: List[Dict[str, Any]] = [
          description="How directional IN/OUT movements are determined."),
     _opt("clip_recording_enabled", "pipeline_notifications", "Motion Clip Recording Mode", "bool", True,
          description="Enable event-triggered MP4 clip recording."),
+    _opt("clip_burn_plate_overlay", "pipeline_notifications", "Burn Plate Bounding Box + Confidence Into Clips", "bool", False,
+         description="Default OFF (clean unmodified frames). When ON, burns detected plate bounding box and confidence into newly recorded and Telegram-delivered clips across all profiles."),
     _opt("telegram_notifications_enabled", "pipeline_notifications", "Telegram Alerts Enabled", "bool", True,
          description="Enable Telegram plate movement alert notifications."),
     _opt("ntfy_notifications_enabled", "pipeline_notifications", "ntfy.sh Alerts Enabled", "bool", True,
