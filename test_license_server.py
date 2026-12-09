@@ -57,6 +57,9 @@ class FakePostgresDB:
         self.device_rbac_accounts: dict[tuple[str, str], dict] = {}
         self.license_messages: list[dict] = []
         self.license_system_policies: dict[str, dict] = {}
+        self.commercial_packages: dict[str, dict] = {}
+        self.license_entitlements: dict[str, dict] = {}
+        self.license_entitlement_history: list[dict] = []
         self._next_sub_id = 1
         self._next_admin_id = 1
         self._next_audit_id = 1
@@ -64,6 +67,7 @@ class FakePostgresDB:
         self._next_contact_id = 1
         self._next_prov_id = 1
         self._next_message_id = 1
+        self._next_ent_hist_id = 1
         self.executed_sql: list[str] = []
 
     @contextmanager
@@ -185,6 +189,10 @@ class _FakeCursor:
             if key in self.db.licenses:
                 del self.db.licenses[key]
                 self.db.license_system_policies.pop(key, None)
+                self.db.license_entitlements.pop(key, None)
+                self.db.license_entitlement_history = [
+                    h for h in self.db.license_entitlement_history if h.get("license_key") != key
+                ]
                 self.rowcount = 1
             return
 
@@ -346,6 +354,13 @@ class _FakeCursor:
             key = params[0]
             if key in self.db.licenses:
                 self.db.licenses[key]["status"] = "revoked"
+                self.rowcount = 1
+            return
+
+        if norm.startswith("UPDATE licenses SET status = 'suspended'"):
+            key = params[0]
+            if key in self.db.licenses:
+                self.db.licenses[key]["status"] = "suspended"
                 self.rowcount = 1
             return
 
@@ -1193,6 +1208,210 @@ class _FakeCursor:
                     self.rowcount = 1
             return
 
+        # ---- Commercial Packages & Signed Entitlements ----
+        if norm.startswith("INSERT INTO commercial_packages"):
+            (
+                tk, label, desc, price_inr, val_days, sup_days,
+                max_cams, cloud_gb, local_mb, grace_h, profs_json, feats_json,
+                active, sort_order, upd_at,
+            ) = params
+            if tk not in self.db.commercial_packages:
+                self.db.commercial_packages[tk] = {
+                    "tier_key": tk,
+                    "label": label,
+                    "description": desc,
+                    "price_inr": int(price_inr),
+                    "validity_days": int(val_days),
+                    "support_days": int(sup_days),
+                    "max_cameras": int(max_cams),
+                    "cloud_storage_gb": int(cloud_gb),
+                    "local_clip_storage_limit_mb": int(local_mb),
+                    "offline_grace_hours": float(grace_h),
+                    "allowed_profiles_json": profs_json,
+                    "features_json": feats_json,
+                    "package_version": 1,
+                    "active": bool(active),
+                    "sort_order": int(sort_order),
+                    "updated_at": upd_at,
+                    "updated_by": "system",
+                }
+                self.rowcount = 1
+            return
+
+        if "FROM commercial_packages ORDER BY" in norm:
+            rows = [dict(p) for p in self.db.commercial_packages.values()]
+            rows.sort(key=lambda p: (int(p.get("sort_order", 100)), p["tier_key"]))
+            self._rows = rows
+            return
+
+        if norm.startswith("UPDATE commercial_packages SET label = %s"):
+            (
+                new_label, new_desc, new_price, new_val_days, new_sup_days,
+                new_max_cams, new_cloud_gb, new_local_mb, new_grace_h,
+                profs_json, feats_json, new_pkg_ver, new_active, upd_at, actor, tk,
+            ) = params
+            if tk in self.db.commercial_packages:
+                self.db.commercial_packages[tk].update({
+                    "label": new_label,
+                    "description": new_desc,
+                    "price_inr": int(new_price),
+                    "validity_days": int(new_val_days),
+                    "support_days": int(new_sup_days),
+                    "max_cameras": int(new_max_cams),
+                    "cloud_storage_gb": int(new_cloud_gb),
+                    "local_clip_storage_limit_mb": int(new_local_mb),
+                    "offline_grace_hours": float(new_grace_h),
+                    "allowed_profiles_json": profs_json,
+                    "features_json": feats_json,
+                    "package_version": int(new_pkg_ver),
+                    "active": bool(new_active),
+                    "updated_at": upd_at,
+                    "updated_by": actor,
+                })
+                self.rowcount = 1
+            return
+
+        if "FROM license_entitlements WHERE license_key = %s" in norm:
+            row = self.db.license_entitlements.get(params[0])
+            self._rows = [dict(row)] if row is not None else []
+            return
+
+        if "FROM license_entitlements" in norm and norm.startswith("SELECT"):
+            self._rows = [dict(v) for v in self.db.license_entitlements.values()]
+            return
+
+        if norm.startswith("INSERT INTO license_entitlements ( license_key, commercial_tier, entitlement_version, feature_overrides_json, limit_overrides_json, updated_at, updated_by, applied_version"):
+            (key, tier, ver, upd_at, app_ver, app_sha, synced_at, cli_ver, tamper_msg, tamper_at) = params
+            self.db.license_entitlements[key] = {
+                "license_key": key,
+                "commercial_tier": tier,
+                "entitlement_version": int(ver),
+                "feature_overrides_json": "{}",
+                "limit_overrides_json": "{}",
+                "note": None,
+                "updated_at": upd_at,
+                "updated_by": "system",
+                "applied_version": app_ver,
+                "applied_sha256": app_sha,
+                "last_synced_at": synced_at,
+                "client_app_version": cli_ver,
+                "last_tamper_alert": tamper_msg,
+                "last_tamper_at": tamper_at,
+            }
+            self.rowcount = 1
+            return
+
+        if norm.startswith("INSERT INTO license_entitlements ( license_key, commercial_tier, entitlement_version, feature_overrides_json, limit_overrides_json, note, updated_at, updated_by )"):
+            (key, tier, ver, feat_json, lim_json, note, upd_at, actor) = params
+            self.db.license_entitlements[key] = {
+                "license_key": key,
+                "commercial_tier": tier,
+                "entitlement_version": int(ver),
+                "feature_overrides_json": feat_json,
+                "limit_overrides_json": lim_json,
+                "note": note,
+                "updated_at": upd_at,
+                "updated_by": actor,
+                "applied_version": None,
+                "applied_sha256": None,
+                "last_synced_at": None,
+                "client_app_version": None,
+                "last_tamper_alert": None,
+                "last_tamper_at": None,
+            }
+            self.rowcount = 1
+            return
+
+        if norm.startswith("UPDATE license_entitlements SET entitlement_version = entitlement_version + 1"):
+            upd_at, actor, tk = params
+            cnt = 0
+            for er in self.db.license_entitlements.values():
+                if er.get("commercial_tier") == tk:
+                    er["entitlement_version"] = int(er.get("entitlement_version") or 1) + 1
+                    er["updated_at"] = upd_at
+                    er["updated_by"] = actor
+                    cnt += 1
+            self.rowcount = cnt
+            return
+
+        if norm.startswith("UPDATE license_entitlements SET applied_version = %s"):
+            app_ver, app_sha, synced_at, cli_ver, tamper_msg, tamper_at, key = params
+            if key in self.db.license_entitlements:
+                self.db.license_entitlements[key].update({
+                    "applied_version": app_ver,
+                    "applied_sha256": app_sha,
+                    "last_synced_at": synced_at,
+                    "client_app_version": cli_ver,
+                    "last_tamper_alert": tamper_msg,
+                    "last_tamper_at": tamper_at,
+                })
+                self.rowcount = 1
+            return
+
+        if norm.startswith("UPDATE license_entitlements SET commercial_tier = %s"):
+            tier, ver, feat_json, lim_json, note, upd_at, actor, key = params
+            if key in self.db.license_entitlements:
+                self.db.license_entitlements[key].update({
+                    "commercial_tier": tier,
+                    "entitlement_version": int(ver),
+                    "feature_overrides_json": feat_json,
+                    "limit_overrides_json": lim_json,
+                    "note": note,
+                    "updated_at": upd_at,
+                    "updated_by": actor,
+                })
+                self.rowcount = 1
+            return
+
+        if norm.startswith("INSERT INTO license_entitlement_history"):
+            key, ver, tier, feat_json, lim_json, note, actor, created_at = params
+            row = {
+                "id": self.db._next_ent_hist_id,
+                "license_key": key,
+                "entitlement_version": int(ver),
+                "commercial_tier": tier,
+                "feature_overrides_json": feat_json,
+                "limit_overrides_json": lim_json,
+                "note": note,
+                "actor": actor,
+                "created_at": created_at,
+            }
+            self.db._next_ent_hist_id += 1
+            self.db.license_entitlement_history.append(row)
+            self.rowcount = 1
+            return
+
+        if "FROM license_entitlement_history WHERE id = %s AND license_key = %s" in norm:
+            hid, key = int(params[0]), params[1]
+            m = next((h for h in self.db.license_entitlement_history if h["id"] == hid and h["license_key"] == key), None)
+            self._rows = [dict(m)] if m else []
+            return
+
+        if "FROM license_entitlement_history WHERE license_key = %s ORDER BY id DESC" in norm:
+            key = params[0]
+            rows = [dict(h) for h in self.db.license_entitlement_history if h["license_key"] == key]
+            rows.sort(key=lambda h: h["id"], reverse=True)
+            self._rows = rows[:20]
+            return
+
+        if "FROM license_audit_log WHERE license_key = %s AND action IN ('entitlement_updated'" in norm:
+            key = params[0]
+            allowed_actions = {
+                "entitlement_updated",
+                "entitlement_rollback",
+                "suspended",
+                "revoked",
+                "reactivated",
+                "client_tamper_alert",
+            }
+            matches = [
+                dict(r) for r in self.db.audit_log
+                if r.get("license_key") == key and r.get("action") in allowed_actions
+            ]
+            matches.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+            self._rows = matches[:25]
+            return
+
         raise AssertionError(f"Unhandled SQL in test fake: {norm}")
 
     def fetchone(self):
@@ -1223,6 +1442,7 @@ def env_client(monkeypatch):
     monkeypatch.setattr(srv, "ADMIN_TOKEN", "test-admin-secret")
     monkeypatch.setattr(srv, "get_db", db.connect)
     srv._LOGIN_ATTEMPTS.clear()
+    srv._ADMIN_API_ATTEMPTS.clear()
     srv.init_db()
     return TestClient(srv.app), db
 

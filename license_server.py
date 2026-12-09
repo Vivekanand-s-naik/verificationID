@@ -38,6 +38,18 @@ from system_engine_catalog import (
     redact_reported_state as redact_system_reported_state,
     summarize_policy_counts as summarize_system_policy_counts,
 )
+from commercial_plans import (
+    DEFAULT_COMMERCIAL_PACKAGES,
+    ENTITLEMENT_SCHEMA_VERSION,
+    VALID_COMMERCIAL_TIERS,
+    compute_entitlement_sha256,
+    export_commercial_catalog_for_ui,
+    normalize_tier_key,
+    resolve_effective_entitlements,
+    validate_allowed_profiles,
+    validate_features_map,
+    validate_limit_overrides,
+)
 logger = logging.getLogger("license_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -79,6 +91,9 @@ _EMAIL_RELAY_ATTEMPTS: dict[str, list[float]] = {}
 ACTIVATE_DEVICE_RATE_LIMIT_MAX = 30
 ACTIVATE_DEVICE_RATE_LIMIT_WINDOW_SECONDS = 15 * 60
 _ACTIVATE_DEVICE_ATTEMPTS: dict[str, list[float]] = {}
+ADMIN_API_RATE_LIMIT_MAX = 300
+ADMIN_API_RATE_LIMIT_WINDOW_SECONDS = 60
+_ADMIN_API_ATTEMPTS: dict[str, list[float]] = {}
 _KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 _RESET_CODE_RE = re.compile(r"^[A-Za-z0-9-]{4,16}$")
 ADMIN_PAGE_CSP = (
@@ -553,7 +568,70 @@ def init_db():
             cur.execute("ALTER TABLE license_system_policies ADD COLUMN IF NOT EXISTS client_app_version TEXT")
             cur.execute("ALTER TABLE license_system_policies ADD COLUMN IF NOT EXISTS last_sync_error TEXT")
 
+            # Three-tier commercial packages (Basic ₹30k, Dual-Camera ₹60k, Complete ₹1.2L)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS commercial_packages (
+                    tier_key TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    price_inr INTEGER NOT NULL,
+                    validity_days INTEGER NOT NULL DEFAULT 365,
+                    support_days INTEGER NOT NULL DEFAULT 365,
+                    max_cameras INTEGER NOT NULL DEFAULT 1,
+                    cloud_storage_gb INTEGER NOT NULL DEFAULT 0,
+                    local_clip_storage_limit_mb INTEGER NOT NULL DEFAULT 2048,
+                    offline_grace_hours DOUBLE PRECISION NOT NULL DEFAULT 72.0,
+                    allowed_profiles_json TEXT NOT NULL DEFAULT '[]',
+                    features_json TEXT NOT NULL DEFAULT '{}',
+                    package_version INTEGER NOT NULL DEFAULT 1,
+                    active BOOLEAN NOT NULL DEFAULT TRUE,
+                    sort_order INTEGER NOT NULL DEFAULT 100,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_by TEXT
+                )
+            """)
+
+            # Per-license commercial tier assignment, overrides, sync status & tamper alerts
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS license_entitlements (
+                    license_key TEXT PRIMARY KEY REFERENCES licenses(license_key) ON DELETE CASCADE,
+                    commercial_tier TEXT NOT NULL DEFAULT 'complete',
+                    entitlement_version INTEGER NOT NULL DEFAULT 1,
+                    feature_overrides_json TEXT NOT NULL DEFAULT '{}',
+                    limit_overrides_json TEXT NOT NULL DEFAULT '{}',
+                    note TEXT,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_by TEXT,
+                    applied_version INTEGER,
+                    applied_sha256 TEXT,
+                    last_synced_at TIMESTAMPTZ,
+                    client_app_version TEXT,
+                    last_tamper_alert TEXT,
+                    last_tamper_at TIMESTAMPTZ
+                )
+            """)
+
+            # Immutable rollback snapshots for per-license entitlement assignments
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS license_entitlement_history (
+                    id SERIAL PRIMARY KEY,
+                    license_key TEXT NOT NULL REFERENCES licenses(license_key) ON DELETE CASCADE,
+                    entitlement_version INTEGER NOT NULL,
+                    commercial_tier TEXT NOT NULL,
+                    feature_overrides_json TEXT NOT NULL DEFAULT '{}',
+                    limit_overrides_json TEXT NOT NULL DEFAULT '{}',
+                    note TEXT,
+                    actor TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_license_entitlement_history_key
+                ON license_entitlement_history (license_key, id DESC)
+            """)
+
             _seed_default_plans(cur)
+            _seed_default_commercial_packages(cur)
             _seed_default_system_settings(cur)
             _seed_default_branding(cur)
             _seed_initial_owner_user(cur)
@@ -606,6 +684,237 @@ def _get_seed_owner_credentials() -> tuple[str | None, str | None, str | None]:
     if not username or not password:
         return None, None, email
     return username, password, email
+
+
+def _seed_default_commercial_packages(cur) -> bool:
+    """Seed the three commercial packages idempotently without overwriting admin customizations."""
+    now = _utc_now()
+    seeded = False
+    for tier_key, pkg in DEFAULT_COMMERCIAL_PACKAGES.items():
+        cur.execute(
+            """
+            INSERT INTO commercial_packages (
+                tier_key, label, description, price_inr, validity_days, support_days,
+                max_cameras, cloud_storage_gb, local_clip_storage_limit_mb,
+                offline_grace_hours, allowed_profiles_json, features_json,
+                package_version, active, sort_order, updated_at, updated_by
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s, %s, %s, 'system')
+            ON CONFLICT (tier_key) DO NOTHING
+            """,
+            (
+                tier_key,
+                pkg["label"],
+                pkg["description"],
+                int(pkg["price_inr"]),
+                int(pkg["validity_days"]),
+                int(pkg["support_days"]),
+                int(pkg["max_cameras"]),
+                int(pkg["cloud_storage_gb"]),
+                int(pkg["local_clip_storage_limit_mb"]),
+                float(pkg["offline_grace_hours"]),
+                json.dumps(pkg["allowed_profiles"], separators=(",", ":")),
+                json.dumps(pkg["features"], sort_keys=True, separators=(",", ":")),
+                bool(pkg["active"]),
+                int(pkg["sort_order"]),
+                now,
+            ),
+        )
+        if getattr(cur, "rowcount", 0):
+            seeded = True
+    return seeded
+
+
+def _load_commercial_packages_map(cur) -> dict[str, dict]:
+    _seed_default_commercial_packages(cur)
+    cur.execute(
+        """
+        SELECT tier_key, label, description, price_inr, validity_days, support_days,
+               max_cameras, cloud_storage_gb, local_clip_storage_limit_mb,
+               offline_grace_hours, allowed_profiles_json, features_json,
+               package_version, active, sort_order, updated_at, updated_by
+        FROM commercial_packages
+        ORDER BY sort_order ASC, tier_key ASC
+        """
+    )
+    rows = cur.fetchall()
+    out: dict[str, dict] = {}
+    for r in rows:
+        tk = str(r["tier_key"]).strip().lower()
+        try:
+            feats = json.loads(r.get("features_json") or "{}")
+            if not isinstance(feats, dict):
+                feats = {}
+        except Exception:
+            feats = {}
+        try:
+            profs = json.loads(r.get("allowed_profiles_json") or "[]")
+            if not isinstance(profs, list):
+                profs = []
+        except Exception:
+            profs = []
+        out[tk] = {
+            "tier_key": tk,
+            "label": str(r.get("label") or DEFAULT_COMMERCIAL_PACKAGES.get(tk, {}).get("label", tk)),
+            "description": str(r.get("description") or ""),
+            "price_inr": int(r.get("price_inr") or 0),
+            "validity_days": int(r.get("validity_days") or 365),
+            "support_days": int(r.get("support_days") or 365),
+            "max_cameras": int(r.get("max_cameras") or 1),
+            "cloud_storage_gb": int(r.get("cloud_storage_gb") or 0),
+            "local_clip_storage_limit_mb": int(r.get("local_clip_storage_limit_mb") or 2048),
+            "offline_grace_hours": float(r.get("offline_grace_hours") if r.get("offline_grace_hours") is not None else 72.0),
+            "allowed_profiles": profs,
+            "features": feats,
+            "package_version": int(r.get("package_version") or 1),
+            "active": bool(r.get("active", True)),
+            "sort_order": int(r.get("sort_order") or 100),
+            "updated_at": _iso_utc(r.get("updated_at")),
+            "updated_by": r.get("updated_by") or "system",
+        }
+    for tk, default_pkg in DEFAULT_COMMERCIAL_PACKAGES.items():
+        if tk not in out:
+            out[tk] = dict(default_pkg, package_version=1, updated_at=None, updated_by="system")
+    return out
+
+
+def _fetch_license_entitlement_row(cur, license_key: str) -> dict | None:
+    cur.execute(
+        """
+        SELECT license_key, commercial_tier, entitlement_version,
+               feature_overrides_json, limit_overrides_json,
+               note, updated_at, updated_by, applied_version, applied_sha256,
+               last_synced_at, client_app_version, last_tamper_alert, last_tamper_at
+        FROM license_entitlements
+        WHERE license_key = %s
+        """,
+        (license_key,),
+    )
+    return cur.fetchone()
+
+
+def _resolve_license_entitlement_bundle(cur, license_key: str) -> dict:
+    """
+    Resolve effective commercial entitlements for `license_key`.
+    Legacy / grandfathered licenses without an explicit `license_entitlements` row
+    default safely to `complete` (entitlement_version=1) so existing installations
+    never lose capabilities unexpectedly.
+    """
+    pkgs = _load_commercial_packages_map(cur)
+    row = _fetch_license_entitlement_row(cur, license_key)
+    if row is None:
+        tier_key = "complete"
+        feat_ov: dict = {}
+        lim_ov: dict = {}
+        ver = 1
+        assigned = False
+    else:
+        tier_key = normalize_tier_key(row.get("commercial_tier") or "complete") or "complete"
+        feat_ov = _parse_policy_json(row.get("feature_overrides_json"))
+        lim_ov = _parse_policy_json(row.get("limit_overrides_json"))
+        ver = max(1, int(row.get("entitlement_version") or 1))
+        assigned = True
+
+    pkg = pkgs.get(tier_key) or pkgs["complete"]
+    effective = resolve_effective_entitlements(
+        pkg,
+        feature_overrides=feat_ov,
+        limit_overrides=lim_ov,
+    )
+    ent_sha = compute_entitlement_sha256(effective)
+    return {
+        "assigned": assigned,
+        "row": row,
+        "package": pkg,
+        "commercial_tier": effective["commercial_tier"],
+        "tier_label": effective["tier_label"],
+        "price_inr": effective["price_inr"],
+        "entitlement_version": ver,
+        "entitlement_sha256": ent_sha,
+        "features": effective["features"],
+        "limits": effective["limits"],
+        "feature_overrides": feat_ov,
+        "limit_overrides": lim_ov,
+    }
+
+
+def _sign_entitlement_envelope(
+    *,
+    license_key: str,
+    device_id: str,
+    bundle: dict,
+    expires_at: datetime | None,
+    issued_at: datetime,
+    nonce: str | None = None,
+) -> dict | None:
+    """
+    Create an Ed25519-signed commercial entitlement token cryptographically bound to
+    `(device_id, license_key_sha256, entitlement_version, entitlement_sha256, nonce,
+    features, limits, expires_at, grace_until_epoch)`.
+    """
+    priv = _load_ed25519_private_key()
+    if priv is None:
+        logger.warning(
+            "LICENSE_SIGNING_PRIVATE_KEY_B64 is not configured; returning entitlement without Ed25519 signature."
+        )
+        return None
+
+    issued_utc = _as_utc(issued_at) or _utc_now()
+    issued_epoch = int(issued_utc.timestamp())
+    exp_utc = _as_utc(expires_at)
+    exp_epoch = int(exp_utc.timestamp()) if exp_utc is not None else None
+    grace_hours = float((bundle.get("limits") or {}).get("offline_grace_hours", OFFLINE_LEASE_GRACE_HOURS))
+    grace_cap = issued_epoch + int(max(0.0, grace_hours) * 3600)
+    grace_until_epoch = min(grace_cap, exp_epoch) if exp_epoch is not None else grace_cap
+
+    claims = {
+        "v": 1,
+        "typ": "entitlement_policy",
+        "jti": secrets.token_hex(16),
+        "nonce": (nonce or "").strip()[:128] or None,
+        "device_id": str(device_id).strip(),
+        "license_key_sha256": hashlib.sha256(license_key.strip().encode("utf-8")).hexdigest(),
+        "commercial_tier": bundle["commercial_tier"],
+        "tier_label": bundle["tier_label"],
+        "price_inr": int(bundle["price_inr"]),
+        "entitlement_version": int(bundle["entitlement_version"]),
+        "schema_version": ENTITLEMENT_SCHEMA_VERSION,
+        "entitlement_sha256": bundle["entitlement_sha256"],
+        "issued_at": issued_utc.isoformat(),
+        "issued_at_epoch": issued_epoch,
+        "expires_at": exp_utc.isoformat() if exp_utc is not None else None,
+        "expires_at_epoch": exp_epoch,
+        "grace_until_epoch": grace_until_epoch,
+        "offline_grace_hours": grace_hours,
+        "features": bundle["features"],
+        "limits": bundle["limits"],
+    }
+    payload_bytes = json.dumps(claims, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    sig_bytes = priv.sign(payload_bytes)
+    return {
+        "alg": "Ed25519",
+        "payload_b64": base64.b64encode(payload_bytes).decode("ascii"),
+        "signature_b64": base64.b64encode(sig_bytes).decode("ascii"),
+    }
+
+
+def _fetch_entitlement_summary(cur, license_key: str) -> dict:
+    """Compact entitlement version hint piggybacked onto /api/v1/validate & /api/v1/activate-device."""
+    try:
+        b = _resolve_license_entitlement_bundle(cur, license_key)
+        return {
+            "assigned": bool(b["assigned"]),
+            "commercial_tier": b["commercial_tier"],
+            "tier_label": b["tier_label"],
+            "price_inr": b["price_inr"],
+            "entitlement_version": b["entitlement_version"],
+            "entitlement_sha256": b["entitlement_sha256"],
+            "max_cameras": b["limits"]["max_cameras"],
+            "cloud_storage_gb": b["limits"]["cloud_storage_gb"],
+            "offline_grace_hours": b["limits"]["offline_grace_hours"],
+        }
+    except Exception:
+        return {}
 
 
 def _seed_default_plans(cur) -> bool:
@@ -1717,8 +2026,30 @@ def _require_owner_session(request: Request) -> dict:
     return session
 
 
+def _check_admin_rate_limit(request: Request) -> None:
+    """Sliding-window rate limiter on authenticated admin API calls to throttle abuse."""
+    try:
+        limit = int(os.environ.get("ADMIN_API_RATE_LIMIT_MAX", str(ADMIN_API_RATE_LIMIT_MAX)))
+    except ValueError:
+        limit = ADMIN_API_RATE_LIMIT_MAX
+    if limit <= 0:
+        return
+    ip = _client_ip(request)
+    now_ts = time.monotonic()
+    cutoff = now_ts - ADMIN_API_RATE_LIMIT_WINDOW_SECONDS
+    recent = [ts for ts in _ADMIN_API_ATTEMPTS.get(ip, []) if ts > cutoff]
+    if len(recent) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many administrative API requests. Please slow down and retry shortly.",
+        )
+    recent.append(now_ts)
+    _ADMIN_API_ATTEMPTS[ip] = recent
+
+
 def _require_owner_or_token(request: Request, x_admin_token: str | None = Header(default=None)) -> dict:
     """Allow SystemOwner dashboard sessions (role='owner') or server admin token."""
+    _check_admin_rate_limit(request)
     token, source = _extract_session_token(request)
     if source is not None:
         session = _verify_active_session(token)
@@ -1735,6 +2066,7 @@ def _require_owner_or_token(request: Request, x_admin_token: str | None = Header
 
 
 def _require_admin_api(request: Request, x_admin_token: str | None = Header(default=None)) -> dict:
+    _check_admin_rate_limit(request)
     token, source = _extract_session_token(request)
     if source is not None:
         session = _verify_active_session(token)
@@ -2113,6 +2445,7 @@ class ValidateResponse(BaseModel):
     pending_credential_provisions: list[dict] = []
     branding: dict | None = None
     system_policy: dict | None = None
+    entitlements: dict | None = None
 
 
 class ActivateDeviceRequest(BaseModel):
@@ -2121,7 +2454,7 @@ class ActivateDeviceRequest(BaseModel):
 
 
 class ActivateDeviceResponse(BaseModel):
-    status: str  # "active" | "revoked" | "expired" | "trial_already_used" | "invalid"
+    status: str  # "active" | "revoked" | "suspended" | "expired" | "trial_already_used" | "invalid"
     license_key: str | None = None
     message: str | None = None
     expires_at: str | None = None
@@ -2132,6 +2465,45 @@ class ActivateDeviceResponse(BaseModel):
     pending_credential_provisions: list[dict] = []
     branding: dict | None = None
     system_policy: dict | None = None
+    entitlements: dict | None = None
+
+
+class SyncEntitlementsRequest(BaseModel):
+    license_key: str
+    device_id: str
+    app_version: str = ""
+    nonce: str | None = None
+    applied_version: int | None = None
+    applied_sha256: str | None = None
+    tamper_alert: str | None = None
+
+
+class AdminUpdateCommercialPackageRequest(BaseModel):
+    label: str | None = None
+    description: str | None = None
+    price_inr: int | None = None
+    validity_days: int | None = None
+    support_days: int | None = None
+    max_cameras: int | None = None
+    cloud_storage_gb: int | None = None
+    local_clip_storage_limit_mb: int | None = None
+    offline_grace_hours: float | None = None
+    allowed_profiles: list[str] | None = None
+    features: dict[str, bool] | None = None
+    active: bool | None = None
+
+
+class AdminAssignLicenseEntitlementRequest(BaseModel):
+    commercial_tier: str
+    feature_overrides: dict[str, bool] | None = None
+    limit_overrides: dict | None = None
+    note: str | None = None
+    expected_version: int | None = None
+
+
+class AdminRollbackEntitlementRequest(BaseModel):
+    history_id: int
+    note: str | None = None
 
 
 class SyncSystemPolicyRequest(BaseModel):
@@ -2358,11 +2730,19 @@ def validate(req: ValidateRequest, request: Request):
             trial_days = max(1, int(row.get("trial_days") or TRIAL_DAYS))
             activated_at = _as_utc(row.get("activated_at"))
 
-            # Revoked is an active licensor action and always takes precedence
+            # Revoked and suspended are active licensor actions and take precedence
             if status == "revoked":
                 return ValidateResponse(
                     status="revoked",
                     message="This license has been revoked by the licensor.",
+                    expires_at=expires_iso,
+                    plan=plan,
+                    broadcasts=[],
+                )
+            if status == "suspended":
+                return ValidateResponse(
+                    status="suspended",
+                    message="This license is currently suspended by the administrator. Contact support to resume service.",
                     expires_at=expires_iso,
                     plan=plan,
                     broadcasts=[],
@@ -2499,6 +2879,7 @@ def validate(req: ValidateRequest, request: Request):
                 pending_creds = _fetch_pending_credential_provisions(cur, req_device_id)
                 branding_summary = _fetch_branding_summary(cur)
                 policy_summary = _fetch_system_policy_summary(cur, req_key)
+                ent_summary = _fetch_entitlement_summary(cur, req_key)
                 return ValidateResponse(
                     status="active",
                     expires_at=expires_iso,
@@ -2508,6 +2889,7 @@ def validate(req: ValidateRequest, request: Request):
                     pending_credential_provisions=pending_creds,
                     branding=branding_summary,
                     system_policy=policy_summary,
+                    entitlements=ent_summary,
                 )
 
             return ValidateResponse(
@@ -2546,6 +2928,17 @@ def _activate_response_for_existing_row(
             offline_lease=None,
             newly_provisioned=False,
         )
+    if status == "suspended":
+        return ActivateDeviceResponse(
+            status="suspended",
+            license_key=lic_key,
+            message="This license is currently suspended by the administrator. Contact support to resume service.",
+            expires_at=expires_iso,
+            plan=plan,
+            broadcasts=[],
+            offline_lease=None,
+            newly_provisioned=False,
+        )
 
     cur.execute(
         "UPDATE licenses SET app_version = %s, last_seen = %s WHERE license_key = %s",
@@ -2576,6 +2969,7 @@ def _activate_response_for_existing_row(
         pending_creds = _fetch_pending_credential_provisions(cur, req_device_id)
         branding_summary = _fetch_branding_summary(cur)
         policy_summary = _fetch_system_policy_summary(cur, lic_key)
+        ent_summary = _fetch_entitlement_summary(cur, lic_key)
         return ActivateDeviceResponse(
             status="active",
             license_key=lic_key,
@@ -2587,6 +2981,7 @@ def _activate_response_for_existing_row(
             pending_credential_provisions=pending_creds,
             branding=branding_summary,
             system_policy=policy_summary,
+            entitlements=ent_summary,
         )
 
     return ActivateDeviceResponse(
@@ -4468,6 +4863,49 @@ def revoke_license(license_key: str, auth: dict = Depends(_require_admin_api)):
             )
             logger.info("[LICENSE REVOKED] actor=%s key=%s", actor, key)
     return {"ok": True, "license_key": key, "status": "revoked"}
+
+
+@app.post("/api/v1/admin/suspend")
+def suspend_license(
+    license_key: str = Query(...),
+    reason: str = Query(default=""),
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """SystemOwner-only suspension of a license (reversible via /api/v1/admin/reactivate without deleting data)."""
+    key = license_key.strip()
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    reason_clean = (reason or "").strip()[:300]
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT license_key, status, plan, expires_at, has_paid_renewal FROM licenses WHERE license_key = %s FOR UPDATE",
+                (key,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Key not found")
+            prev_status = (row.get("status") or "").strip().lower()
+            if prev_status == "revoked":
+                raise HTTPException(status_code=409, detail="License is already revoked; reactivate explicitly if needed.")
+            cur.execute("UPDATE licenses SET status = 'suspended' WHERE license_key = %s", (key,))
+            plan = (row.get("plan") or "trial").strip().lower()
+            exp = _as_utc(row.get("expires_at"))
+            has_paid = bool(row.get("has_paid_renewal", False))
+            _record_license_audit(
+                cur,
+                license_key=key,
+                action="suspended",
+                actor=actor,
+                previous_plan=plan,
+                new_plan=plan,
+                previous_expires_at=exp,
+                new_expires_at=exp,
+                previous_has_paid_renewal=has_paid,
+                new_has_paid_renewal=has_paid,
+                note=f"Suspended license (previous status={prev_status})" + (f"; reason={reason_clean}" if reason_clean else ""),
+            )
+            logger.info("[LICENSE SUSPENDED] actor=%s key=%s reason=%r", actor, key, reason_clean)
+    return {"ok": True, "license_key": key, "status": "suspended"}
 
 
 @app.post("/api/v1/admin/reactivate")
@@ -7248,6 +7686,696 @@ def admin_copy_license_system_policy(
         "skipped_secrets": skipped_secrets,
         "updated_at": now.isoformat(),
         "updated_by": actor,
+    }
+
+
+# ==============================================================================
+# COMMERCIAL THREE-TIER PACKAGES & CRYPTOGRAPHICALLY SIGNED ENTITLEMENTS
+# ==============================================================================
+
+
+@app.get("/api/v1/commercial-packages")
+def get_public_commercial_packages():
+    """Public summary of active ANPR Gate commercial packages (Basic, Dual-Camera, Complete)."""
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            pkgs = _load_commercial_packages_map(cur)
+    active_list = [p for p in pkgs.values() if p.get("active", True)]
+    active_list.sort(key=lambda x: (int(x.get("sort_order", 100)), x["tier_key"]))
+    return {"packages": active_list, "schema_version": ENTITLEMENT_SCHEMA_VERSION}
+
+
+@app.post("/api/v1/entitlements/sync")
+def sync_client_entitlements(
+    req: SyncEntitlementsRequest,
+    x_license_key: str | None = Header(default=None),
+    x_device_id: str | None = Header(default=None),
+):
+    """
+    Authenticated bound-device endpoint returning the Ed25519-signed commercial entitlement
+    envelope for `(license_key, device_id)` with optional challenge `nonce` for anti-replay.
+    Records applied version and surfaces any client tamper alerts directly to the audit log.
+    """
+    lic_key = (req.license_key or "").strip()
+    dev_id = (req.device_id or "").strip()
+    if not lic_key or len(dev_id) < 4:
+        raise HTTPException(status_code=400, detail="license_key and valid device_id are required.")
+    if x_license_key is not None and x_license_key.strip() and x_license_key.strip() != lic_key:
+        raise HTTPException(status_code=403, detail="Header X-License-Key does not match request body.")
+    if x_device_id is not None and x_device_id.strip() and x_device_id.strip() != dev_id:
+        raise HTTPException(status_code=403, detail="Header X-Device-Id does not match request body.")
+
+    now = _utc_now()
+    nonce_clean = (req.nonce or "").strip()[:128] or None
+    app_ver = (req.app_version or "").strip()[:64] or None
+    applied_ver = int(req.applied_version) if req.applied_version is not None else None
+    applied_sha = (req.applied_sha256 or "").strip()[:128] or None
+    tamper_msg = (req.tamper_alert or "").strip()[:500] or None
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT license_key, device_id, status, expires_at FROM licenses WHERE license_key = %s",
+                (lic_key,),
+            )
+            lic_row = cur.fetchone()
+            if lic_row is None:
+                raise HTTPException(status_code=403, detail="License key not recognized.")
+            status = (lic_row.get("status") or "").strip().lower()
+            exp = _as_utc(lic_row.get("expires_at"))
+            if status == "revoked":
+                raise HTTPException(status_code=403, detail="License is revoked.")
+            if status == "suspended":
+                raise HTTPException(status_code=403, detail="License is suspended.")
+            if status == "expired" or (exp is not None and exp <= now):
+                raise HTTPException(status_code=403, detail="License is expired.")
+            if status != "active":
+                raise HTTPException(status_code=403, detail="License is not active.")
+            bound_dev = (lic_row.get("device_id") or "").strip()
+            if not bound_dev or bound_dev != dev_id:
+                raise HTTPException(status_code=403, detail="License key is not bound to this device.")
+
+            bundle = _resolve_license_entitlement_bundle(cur, lic_key)
+            existing = bundle["row"]
+            if existing is None:
+                cur.execute(
+                    """
+                    INSERT INTO license_entitlements (
+                        license_key, commercial_tier, entitlement_version,
+                        feature_overrides_json, limit_overrides_json,
+                        updated_at, updated_by, applied_version, applied_sha256,
+                        last_synced_at, client_app_version, last_tamper_alert, last_tamper_at
+                    )
+                    VALUES (%s, %s, %s, '{}', '{}', %s, 'system', %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        lic_key,
+                        bundle["commercial_tier"],
+                        bundle["entitlement_version"],
+                        now,
+                        applied_ver,
+                        applied_sha,
+                        now,
+                        app_ver,
+                        tamper_msg,
+                        now if tamper_msg else None,
+                    ),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE license_entitlements
+                    SET applied_version = %s,
+                        applied_sha256 = %s,
+                        last_synced_at = %s,
+                        client_app_version = %s,
+                        last_tamper_alert = %s,
+                        last_tamper_at = %s
+                    WHERE license_key = %s
+                    """,
+                    (
+                        applied_ver if applied_ver is not None else existing.get("applied_version"),
+                        applied_sha if applied_sha is not None else existing.get("applied_sha256"),
+                        now,
+                        app_ver if app_ver is not None else existing.get("client_app_version"),
+                        tamper_msg if tamper_msg is not None else existing.get("last_tamper_alert"),
+                        now if tamper_msg else existing.get("last_tamper_at"),
+                        lic_key,
+                    ),
+                )
+
+            if tamper_msg:
+                _record_license_audit(
+                    cur,
+                    license_key=lic_key,
+                    action="client_tamper_alert",
+                    actor=f"device:{dev_id[:12]}",
+                    note=f"Client reported tamper alert: {tamper_msg}",
+                )
+
+    signed_ent = _sign_entitlement_envelope(
+        license_key=lic_key,
+        device_id=dev_id,
+        bundle=bundle,
+        expires_at=exp,
+        issued_at=now,
+        nonce=nonce_clean,
+    )
+    return {
+        "ok": True,
+        "license_key": lic_key,
+        "commercial_tier": bundle["commercial_tier"],
+        "tier_label": bundle["tier_label"],
+        "price_inr": bundle["price_inr"],
+        "entitlement_version": bundle["entitlement_version"],
+        "entitlement_sha256": bundle["entitlement_sha256"],
+        "schema_version": ENTITLEMENT_SCHEMA_VERSION,
+        "features": bundle["features"],
+        "limits": bundle["limits"],
+        "expires_at": _iso_utc(exp),
+        "signed_entitlement": signed_ent,
+        "synced_at": now.isoformat(),
+    }
+
+
+@app.get("/api/v1/admin/commercial-packages/catalog")
+def admin_get_commercial_catalog(_auth: dict = Depends(_require_owner_or_token)):
+    return export_commercial_catalog_for_ui()
+
+
+@app.get("/api/v1/admin/commercial-packages")
+def admin_list_commercial_packages(_auth: dict = Depends(_require_owner_or_token)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            pkgs = _load_commercial_packages_map(cur)
+    items = sorted(pkgs.values(), key=lambda x: (int(x.get("sort_order", 100)), x["tier_key"]))
+    return {"packages": items, "schema_version": ENTITLEMENT_SCHEMA_VERSION}
+
+
+@app.put("/api/v1/admin/commercial-packages/{tier_key}")
+def admin_update_commercial_package(
+    tier_key: str,
+    req: AdminUpdateCommercialPackageRequest,
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    SystemOwner-only update of a commercial package (price, camera/storage/grace limits,
+    allowed profiles, feature flags). Bumps package_version and increments entitlement_version
+    on all licenses assigned to this tier so installations pick up changes cleanly.
+    """
+    try:
+        tk = normalize_tier_key(tier_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            pkgs = _load_commercial_packages_map(cur)
+            cur_pkg = pkgs[tk]
+
+            new_label = (req.label if req.label is not None else cur_pkg["label"]).strip()
+            new_desc = (req.description if req.description is not None else cur_pkg["description"]).strip()
+            new_price = int(req.price_inr) if req.price_inr is not None else int(cur_pkg["price_inr"])
+            new_val_days = int(req.validity_days) if req.validity_days is not None else int(cur_pkg["validity_days"])
+            new_sup_days = int(req.support_days) if req.support_days is not None else int(cur_pkg["support_days"])
+            new_max_cams = int(req.max_cameras) if req.max_cameras is not None else int(cur_pkg["max_cameras"])
+            new_cloud_gb = int(req.cloud_storage_gb) if req.cloud_storage_gb is not None else int(cur_pkg["cloud_storage_gb"])
+            new_local_mb = int(req.local_clip_storage_limit_mb) if req.local_clip_storage_limit_mb is not None else int(cur_pkg["local_clip_storage_limit_mb"])
+            new_grace_h = float(req.offline_grace_hours) if req.offline_grace_hours is not None else float(cur_pkg["offline_grace_hours"])
+            new_active = bool(req.active) if req.active is not None else bool(cur_pkg["active"])
+
+            if not new_label:
+                raise HTTPException(status_code=400, detail="Package label cannot be empty.")
+            if new_price < 0 or new_price > 100000000:
+                raise HTTPException(status_code=400, detail="price_inr must be between 0 and 100000000.")
+            if new_max_cams < 1 or new_max_cams > 64:
+                raise HTTPException(status_code=400, detail="max_cameras must be between 1 and 64.")
+            if new_cloud_gb < 0 or new_cloud_gb > 102400:
+                raise HTTPException(status_code=400, detail="cloud_storage_gb must be between 0 and 102400.")
+            if new_local_mb < 50 or new_local_mb > 2000000:
+                raise HTTPException(status_code=400, detail="local_clip_storage_limit_mb must be between 50 and 2000000.")
+            if new_grace_h < 0.0 or new_grace_h > 720.0:
+                raise HTTPException(status_code=400, detail="offline_grace_hours must be between 0 and 720.")
+
+            try:
+                new_profs = (
+                    validate_allowed_profiles(req.allowed_profiles)
+                    if req.allowed_profiles is not None
+                    else list(cur_pkg["allowed_profiles"])
+                )
+                merged_feats = dict(cur_pkg["features"])
+                if req.features is not None:
+                    merged_feats.update(validate_features_map(req.features, partial=False))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            new_pkg_ver = int(cur_pkg.get("package_version") or 1) + 1
+            cur.execute(
+                """
+                UPDATE commercial_packages
+                SET label = %s,
+                    description = %s,
+                    price_inr = %s,
+                    validity_days = %s,
+                    support_days = %s,
+                    max_cameras = %s,
+                    cloud_storage_gb = %s,
+                    local_clip_storage_limit_mb = %s,
+                    offline_grace_hours = %s,
+                    allowed_profiles_json = %s,
+                    features_json = %s,
+                    package_version = %s,
+                    active = %s,
+                    updated_at = %s,
+                    updated_by = %s
+                WHERE tier_key = %s
+                """,
+                (
+                    new_label,
+                    new_desc,
+                    new_price,
+                    new_val_days,
+                    new_sup_days,
+                    new_max_cams,
+                    new_cloud_gb,
+                    new_local_mb,
+                    round(new_grace_h, 2),
+                    json.dumps(new_profs, separators=(",", ":")),
+                    json.dumps(merged_feats, sort_keys=True, separators=(",", ":")),
+                    new_pkg_ver,
+                    new_active,
+                    now,
+                    actor,
+                    tk,
+                ),
+            )
+            # Propagate monotonic version bump to licenses assigned to this tier
+            cur.execute(
+                """
+                UPDATE license_entitlements
+                SET entitlement_version = entitlement_version + 1,
+                    updated_at = %s,
+                    updated_by = %s
+                WHERE commercial_tier = %s
+                """,
+                (now, actor, tk),
+            )
+            affected_licenses = int(cur.rowcount or 0)
+            _record_license_audit(
+                cur,
+                license_key=f"PACKAGE:{tk}",
+                action="commercial_package_updated",
+                actor=actor,
+                new_plan=tk,
+                note=(
+                    f"Updated commercial package '{tk}' (v{new_pkg_ver}): price=₹{new_price}, "
+                    f"max_cameras={new_max_cams}, cloud_gb={new_cloud_gb}, grace={new_grace_h}h, "
+                    f"bumped_licenses={affected_licenses}"
+                ),
+            )
+            updated_pkg = _load_commercial_packages_map(cur)[tk]
+
+    return {"ok": True, "package": updated_pkg, "bumped_licenses": affected_licenses}
+
+
+@app.get("/api/v1/admin/entitlements")
+def admin_list_license_entitlements(_auth: dict = Depends(_require_owner_or_token)):
+    """SystemOwner-only view of every license's commercial tier, limits, sync status, and tamper alerts."""
+    now = _utc_now()
+    _, online_threshold_s = _get_online_threshold_seconds()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            pkgs = _load_commercial_packages_map(cur)
+            cur.execute(
+                """
+                SELECT license_key, status, plan, expires_at, device_id,
+                       app_version, last_seen, note, label
+                FROM licenses
+                ORDER BY license_key ASC
+                """
+            )
+            lic_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT license_key, commercial_tier, entitlement_version,
+                       feature_overrides_json, limit_overrides_json,
+                       note, updated_at, updated_by, applied_version, applied_sha256,
+                       last_synced_at, client_app_version, last_tamper_alert, last_tamper_at
+                FROM license_entitlements
+                """
+            )
+            ent_rows = cur.fetchall()
+
+    ent_by_key = {str(r["license_key"]): r for r in ent_rows}
+    items = []
+    for lic in lic_rows:
+        key = str(lic["license_key"])
+        er = ent_by_key.get(key)
+        tier_key = normalize_tier_key((er.get("commercial_tier") if er else None) or "complete") or "complete"
+        feat_ov = _parse_policy_json(er.get("feature_overrides_json")) if er else {}
+        lim_ov = _parse_policy_json(er.get("limit_overrides_json")) if er else {}
+        ver = max(1, int(er.get("entitlement_version") or 1)) if er else 1
+        applied_ver = er.get("applied_version") if er else None
+        pkg = pkgs.get(tier_key) or pkgs["complete"]
+        eff = resolve_effective_entitlements(pkg, feature_overrides=feat_ov, limit_overrides=lim_ov)
+        run_status, run_label, _ = _compute_running_status(lic.get("last_seen"), now, online_threshold_s)
+        sync_st = (
+            "synced"
+            if (applied_ver is not None and int(applied_ver) >= ver)
+            else ("pending" if er is not None else "grandfathered")
+        )
+        items.append(
+            {
+                "license_key": key,
+                "label": lic.get("label") or "",
+                "license_status": (lic.get("status") or "").strip().lower(),
+                "plan": (lic.get("plan") or "trial").strip().lower(),
+                "expires_at": _iso_utc(lic.get("expires_at")),
+                "device_id": lic.get("device_id") or "",
+                "running_status": run_status,
+                "running_label": run_label,
+                "commercial_tier": eff["commercial_tier"],
+                "tier_label": eff["tier_label"],
+                "price_inr": eff["price_inr"],
+                "entitlement_version": ver,
+                "applied_version": int(applied_ver) if applied_ver is not None else None,
+                "sync_status": sync_st,
+                "override_count": len(feat_ov) + len(lim_ov),
+                "limits": eff["limits"],
+                "enabled_feature_count": sum(1 for v in eff["features"].values() if v),
+                "total_feature_count": len(eff["features"]),
+                "last_synced_at": _iso_utc(er.get("last_synced_at")) if er else None,
+                "last_tamper_alert": (er.get("last_tamper_alert") or "") if er else "",
+                "last_tamper_at": _iso_utc(er.get("last_tamper_at")) if er else None,
+            }
+        )
+    return {"items": items, "total": len(items), "schema_version": ENTITLEMENT_SCHEMA_VERSION}
+
+
+@app.get("/api/v1/admin/entitlements/{license_key}")
+def admin_get_license_entitlement(
+    license_key: str,
+    _auth: dict = Depends(_require_owner_or_token),
+):
+    key = (license_key or "").strip()
+    now = _utc_now()
+    _, online_threshold_s = _get_online_threshold_seconds()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT license_key, status, plan, expires_at, device_id,
+                       app_version, last_seen, note, label
+                FROM licenses
+                WHERE license_key = %s
+                """,
+                (key,),
+            )
+            lic = cur.fetchone()
+            if lic is None:
+                raise HTTPException(status_code=404, detail="License key not found.")
+            bundle = _resolve_license_entitlement_bundle(cur, key)
+            cur.execute(
+                """
+                SELECT id, license_key, entitlement_version, commercial_tier,
+                       feature_overrides_json, limit_overrides_json, note, actor, created_at
+                FROM license_entitlement_history
+                WHERE license_key = %s
+                ORDER BY id DESC
+                LIMIT 20
+                """,
+                (key,),
+            )
+            hist_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT id, license_key, action, actor, note, created_at
+                FROM license_audit_log
+                WHERE license_key = %s
+                  AND action IN ('entitlement_updated', 'entitlement_rollback', 'suspended', 'revoked', 'reactivated', 'client_tamper_alert')
+                ORDER BY created_at DESC, id DESC
+                LIMIT 25
+                """,
+                (key,),
+            )
+            audit_rows = cur.fetchall()
+
+    er = bundle["row"]
+    applied_ver = er.get("applied_version") if er else None
+    run_status, run_label, _ = _compute_running_status(lic.get("last_seen"), now, online_threshold_s)
+    sync_st = (
+        "synced"
+        if (applied_ver is not None and int(applied_ver) >= bundle["entitlement_version"])
+        else ("pending" if er is not None else "grandfathered")
+    )
+    return {
+        "license": {
+            "license_key": key,
+            "label": lic.get("label") or "",
+            "status": (lic.get("status") or "").strip().lower(),
+            "plan": (lic.get("plan") or "trial").strip().lower(),
+            "expires_at": _iso_utc(lic.get("expires_at")),
+            "device_id": lic.get("device_id") or "",
+            "running_status": run_status,
+            "running_label": run_label,
+            "last_seen": _iso_utc(lic.get("last_seen")),
+        },
+        "entitlement": {
+            "commercial_tier": bundle["commercial_tier"],
+            "tier_label": bundle["tier_label"],
+            "price_inr": bundle["price_inr"],
+            "entitlement_version": bundle["entitlement_version"],
+            "entitlement_sha256": bundle["entitlement_sha256"],
+            "package_features": bundle["package"]["features"],
+            "package_limits": {
+                "max_cameras": bundle["package"]["max_cameras"],
+                "cloud_storage_gb": bundle["package"]["cloud_storage_gb"],
+                "local_clip_storage_limit_mb": bundle["package"]["local_clip_storage_limit_mb"],
+                "offline_grace_hours": bundle["package"]["offline_grace_hours"],
+                "support_days": bundle["package"]["support_days"],
+                "allowed_profiles": bundle["package"]["allowed_profiles"],
+            },
+            "feature_overrides": bundle["feature_overrides"],
+            "limit_overrides": bundle["limit_overrides"],
+            "effective_features": bundle["features"],
+            "effective_limits": bundle["limits"],
+            "note": (er.get("note") or "") if er else "",
+            "updated_at": _iso_utc(er.get("updated_at")) if er else None,
+            "updated_by": (er.get("updated_by") or "") if er else "",
+            "applied_version": int(applied_ver) if applied_ver is not None else None,
+            "sync_status": sync_st,
+            "last_synced_at": _iso_utc(er.get("last_synced_at")) if er else None,
+            "last_tamper_alert": (er.get("last_tamper_alert") or "") if er else "",
+            "last_tamper_at": _iso_utc(er.get("last_tamper_at")) if er else None,
+        },
+        "history": [
+            {
+                "id": int(h["id"]),
+                "entitlement_version": int(h["entitlement_version"]),
+                "commercial_tier": h["commercial_tier"],
+                "feature_overrides": _parse_policy_json(h.get("feature_overrides_json")),
+                "limit_overrides": _parse_policy_json(h.get("limit_overrides_json")),
+                "note": h.get("note") or "",
+                "actor": h.get("actor") or "",
+                "created_at": _iso_utc(h.get("created_at")),
+            }
+            for h in hist_rows
+        ],
+        "audit_history": [
+            {
+                "id": a.get("id"),
+                "action": a.get("action"),
+                "actor": a.get("actor"),
+                "note": a.get("note") or "",
+                "created_at": _iso_utc(a.get("created_at")),
+            }
+            for a in audit_rows
+        ],
+    }
+
+
+@app.put("/api/v1/admin/entitlements/{license_key}")
+def admin_update_license_entitlement(
+    license_key: str,
+    req: AdminAssignLicenseEntitlementRequest,
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    SystemOwner-only assignment/upgrade/downgrade of an individual license's commercial tier,
+    per-feature overrides, and limit overrides. Saves an immutable snapshot to
+    `license_entitlement_history` for safe rollback and increments `entitlement_version`.
+    """
+    key = (license_key or "").strip()
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+    note_clean = (req.note or "").strip()[:300] or None
+
+    try:
+        new_tier = normalize_tier_key(req.commercial_tier)
+        clean_feat_ov = validate_features_map(req.feature_overrides or {}, partial=True)
+        clean_lim_ov = validate_limit_overrides(req.limit_overrides or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    feat_json = json.dumps(clean_feat_ov, sort_keys=True, separators=(",", ":"))
+    lim_json = json.dumps(clean_lim_ov, sort_keys=True, separators=(",", ":"))
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT license_key FROM licenses WHERE license_key = %s FOR UPDATE", (key,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="License key not found.")
+
+            existing = _fetch_license_entitlement_row(cur, key)
+            prev_ver = int(existing.get("entitlement_version") or 1) if existing else 1
+            prev_tier = (existing.get("commercial_tier") if existing else "complete") or "complete"
+            if req.expected_version is not None and int(req.expected_version) != prev_ver:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Entitlement version conflict: expected v{req.expected_version}, server is on v{prev_ver}.",
+                )
+
+            new_ver = prev_ver + 1
+            if existing is None:
+                cur.execute(
+                    """
+                    INSERT INTO license_entitlements (
+                        license_key, commercial_tier, entitlement_version,
+                        feature_overrides_json, limit_overrides_json,
+                        note, updated_at, updated_by
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (key, new_tier, new_ver, feat_json, lim_json, note_clean, now, actor),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE license_entitlements
+                    SET commercial_tier = %s,
+                        entitlement_version = %s,
+                        feature_overrides_json = %s,
+                        limit_overrides_json = %s,
+                        note = %s,
+                        updated_at = %s,
+                        updated_by = %s
+                    WHERE license_key = %s
+                    """,
+                    (new_tier, new_ver, feat_json, lim_json, note_clean, now, actor, key),
+                )
+
+            cur.execute(
+                """
+                INSERT INTO license_entitlement_history (
+                    license_key, entitlement_version, commercial_tier,
+                    feature_overrides_json, limit_overrides_json, note, actor, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (key, new_ver, new_tier, feat_json, lim_json, note_clean, actor, now),
+            )
+            bundle = _resolve_license_entitlement_bundle(cur, key)
+            _record_license_audit(
+                cur,
+                license_key=key,
+                action="entitlement_updated",
+                actor=actor,
+                previous_plan=prev_tier,
+                new_plan=new_tier,
+                note=(
+                    f"Entitlement v{prev_ver}->v{new_ver}: tier={prev_tier}->{new_tier}, "
+                    f"max_cameras={bundle['limits']['max_cameras']}, cloud_gb={bundle['limits']['cloud_storage_gb']}, "
+                    f"overrides={len(clean_feat_ov) + len(clean_lim_ov)}"
+                    + (f"; note={note_clean}" if note_clean else "")
+                ),
+            )
+
+    return {
+        "ok": True,
+        "license_key": key,
+        "commercial_tier": bundle["commercial_tier"],
+        "tier_label": bundle["tier_label"],
+        "price_inr": bundle["price_inr"],
+        "entitlement_version": bundle["entitlement_version"],
+        "entitlement_sha256": bundle["entitlement_sha256"],
+        "effective_features": bundle["features"],
+        "effective_limits": bundle["limits"],
+        "updated_at": now.isoformat(),
+        "updated_by": actor,
+    }
+
+
+@app.post("/api/v1/admin/entitlements/{license_key}/rollback")
+def admin_rollback_license_entitlement(
+    license_key: str,
+    req: AdminRollbackEntitlementRequest,
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    SystemOwner-only safe configuration rollback: restores a prior immutable snapshot from
+    `license_entitlement_history` while strictly incrementing `entitlement_version` so
+    anti-downgrade checks on client devices accept the legitimate owner-signed rollback.
+    """
+    key = (license_key or "").strip()
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT license_key FROM licenses WHERE license_key = %s FOR UPDATE", (key,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="License key not found.")
+
+            cur.execute(
+                """
+                SELECT id, license_key, entitlement_version, commercial_tier,
+                       feature_overrides_json, limit_overrides_json, note
+                FROM license_entitlement_history
+                WHERE id = %s AND license_key = %s
+                """,
+                (int(req.history_id), key),
+            )
+            snap = cur.fetchone()
+            if snap is None:
+                raise HTTPException(status_code=404, detail="Entitlement history snapshot not found for this license.")
+
+            existing = _fetch_license_entitlement_row(cur, key)
+            prev_ver = int(existing.get("entitlement_version") or 1) if existing else 1
+            prev_tier = (existing.get("commercial_tier") if existing else "complete") or "complete"
+            new_ver = prev_ver + 1
+            target_tier = str(snap["commercial_tier"])
+            feat_json = str(snap.get("feature_overrides_json") or "{}")
+            lim_json = str(snap.get("limit_overrides_json") or "{}")
+            rb_note = (req.note or "").strip()[:300] or f"Rolled back to snapshot #{snap['id']} (v{snap['entitlement_version']})"
+
+            cur.execute(
+                """
+                UPDATE license_entitlements
+                SET commercial_tier = %s,
+                    entitlement_version = %s,
+                    feature_overrides_json = %s,
+                    limit_overrides_json = %s,
+                    note = %s,
+                    updated_at = %s,
+                    updated_by = %s
+                WHERE license_key = %s
+                """,
+                (target_tier, new_ver, feat_json, lim_json, rb_note, now, actor, key),
+            )
+            cur.execute(
+                """
+                INSERT INTO license_entitlement_history (
+                    license_key, entitlement_version, commercial_tier,
+                    feature_overrides_json, limit_overrides_json, note, actor, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (key, new_ver, target_tier, feat_json, lim_json, rb_note, actor, now),
+            )
+            bundle = _resolve_license_entitlement_bundle(cur, key)
+            _record_license_audit(
+                cur,
+                license_key=key,
+                action="entitlement_rollback",
+                actor=actor,
+                previous_plan=prev_tier,
+                new_plan=target_tier,
+                note=f"Rollback v{prev_ver}->v{new_ver} to snapshot #{snap['id']} (tier={target_tier}): {rb_note}",
+            )
+
+    return {
+        "ok": True,
+        "license_key": key,
+        "rolled_back_to_history_id": int(snap["id"]),
+        "commercial_tier": bundle["commercial_tier"],
+        "entitlement_version": bundle["entitlement_version"],
+        "entitlement_sha256": bundle["entitlement_sha256"],
+        "effective_features": bundle["features"],
+        "effective_limits": bundle["limits"],
+        "updated_at": now.isoformat(),
     }
 
 

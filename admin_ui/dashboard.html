@@ -1738,6 +1738,103 @@
       justify-content: space-between;
       gap: 8px;
     }
+
+    /* ==================== COMMERCIAL PLANS & ENTITLEMENTS ==================== */
+    .badge-suspended {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #f59e0b;
+    }
+
+    .cp-pkg-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 1080px) {
+      .cp-pkg-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .cp-pkg-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .cp-pkg-card.tier-complete {
+      border-top: 3px solid var(--primary);
+    }
+
+    .cp-pkg-card.tier-dual_camera {
+      border-top: 3px solid #2563eb;
+    }
+
+    .cp-pkg-card.tier-basic {
+      border-top: 3px solid #64748b;
+    }
+
+    .cp-limits-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .cp-feat-list {
+      max-height: 240px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px;
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.78rem;
+    }
+
+    .cp-feat-list label {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+    }
+
+    .cp-override-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (max-width: 960px) {
+      .cp-override-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .cp-override-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+      font-size: 0.79rem;
+    }
+
+    .cp-override-row.is-overridden {
+      border-color: var(--primary);
+      background: rgba(234, 88, 12, 0.06);
+    }
   </style>
 </head>
 
@@ -1780,6 +1877,9 @@
       </button>
       <button type="button" id="tab-plans-btn" class="tab-btn hidden" role="tab" aria-selected="false" data-tab="plans">
         Plans &amp; Pricing
+      </button>
+      <button type="button" id="tab-commercial-plans-btn" class="tab-btn hidden" role="tab" aria-selected="false" data-tab="commercial-plans">
+        Commercial Plans <span id="commercial-plans-count" class="count-pill">3</span>
       </button>
       <button type="button" id="tab-client-rbac-btn" class="tab-btn hidden" role="tab" aria-selected="false" data-tab="client-rbac">
         Client Accounts (RBAC) <span id="client-rbac-count" class="count-pill">0</span>
@@ -2221,6 +2321,137 @@
       </div>
     </section>
 
+    <!-- TAB 8B: COMMERCIAL PLANS & SIGNED ENTITLEMENTS (SYSTEM OWNER ONLY) -->
+    <section id="panel-commercial-plans" class="panel" role="tabpanel">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-eyebrow">SystemOwner // Server-Authoritative Three-Tier Commercial Packages</div>
+            <h2 class="card-title">Commercial Packages (Basic, Dual-Camera, Complete)</h2>
+            <p class="card-subtitle">
+              Configure prices, camera limits, cloud evidence storage quotas, offline grace windows, allowed OCR profiles,
+              and feature entitlements for each tier. Saving a package bumps <span class="mono">entitlement_version</span>
+              for assigned licenses so clients receive a freshly Ed25519-signed policy on next sync.
+            </p>
+          </div>
+          <button type="button" id="cp-refresh-btn" class="btn btn-sm">Refresh Plans</button>
+        </div>
+        <div id="cp-packages-container" class="cp-pkg-grid">
+          <div class="empty-state">Loading commercial packages...</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px;">
+        <div class="card-head">
+          <div>
+            <div class="card-eyebrow">SystemOwner // Per-License Entitlement Assignment &amp; Rollback</div>
+            <h2 class="card-title">Individual Customer License Entitlements</h2>
+            <p class="card-subtitle">
+              Assign or upgrade/downgrade any customer license, override individual features or limits, inspect sync/tamper
+              telemetry, or roll back to any prior immutable snapshot without deleting customer data.
+            </p>
+          </div>
+        </div>
+
+        <div class="ec-layout">
+          <div class="ec-pane">
+            <div class="ec-pane-head">
+              <strong style="font-size:0.84rem;">Customer Licenses</strong>
+              <span id="cp-license-list-meta" style="font-size:0.74rem; color:var(--text-muted);">—</span>
+            </div>
+            <div class="inbox-list-controls">
+              <input id="cp-license-search" class="search-input" style="max-width:100%;" type="search"
+                placeholder="Search key, label, tier, device..." aria-label="Search customer entitlements" />
+            </div>
+            <div id="cp-license-list" class="ec-license-list">
+              <div class="empty-state" style="border:none;">Loading license entitlements...</div>
+            </div>
+          </div>
+
+          <div class="ec-pane">
+            <div id="cp-editor-placeholder" class="empty-state" style="border:none; padding:42px 20px;">
+              Select a customer license on the left to assign a commercial package, configure per-feature overrides, or roll back a previous snapshot.
+            </div>
+            <div id="cp-editor-panel" class="ec-editor-body hidden">
+              <div class="ec-sticky-bar">
+                <div>
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <strong id="cp-sel-title" style="font-size:0.95rem;">—</strong>
+                    <span id="cp-sel-key" class="mono" style="font-size:0.8rem; color:var(--text-muted);"></span>
+                    <span id="cp-sel-tier-badge" class="badge badge-owner"></span>
+                    <span id="cp-sel-sync-badge" class="badge badge-active"></span>
+                  </div>
+                  <div id="cp-sel-meta" style="font-size:0.76rem; color:var(--text-muted); margin-top:2px;"></div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" id="cp-save-license-btn" class="btn btn-primary btn-sm">Save &amp; Sign Entitlements</button>
+                </div>
+              </div>
+
+              <div id="cp-tamper-banner" class="hidden" style="padding:9px 12px; border:1px solid #dc2626; background:rgba(220,38,38,0.08); border-radius:var(--radius-sm); font-size:0.8rem; color:#b91c1c;"></div>
+
+              <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px;">
+                <div class="field" style="margin:0;">
+                  <label for="cp-lic-tier">Assigned Commercial Package</label>
+                  <select id="cp-lic-tier">
+                    <option value="basic">Basic Package (₹30,000)</option>
+                    <option value="dual_camera">Dual-Camera Package (₹60,000)</option>
+                    <option value="complete">Complete Package (₹1,20,000)</option>
+                  </select>
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="cp-ov-max-cams">Camera Limit Override (blank = tier default)</label>
+                  <input id="cp-ov-max-cams" type="number" min="1" max="64" placeholder="Inherit" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="cp-ov-cloud-gb">Cloud Storage GB Override (blank = tier)</label>
+                  <input id="cp-ov-cloud-gb" type="number" min="0" max="102400" placeholder="Inherit" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="cp-ov-local-mb">Local Clip Limit MB Override</label>
+                  <input id="cp-ov-local-mb" type="number" min="50" max="2000000" placeholder="Inherit" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="cp-ov-grace-h">Offline Grace Hours Override</label>
+                  <input id="cp-ov-grace-h" type="number" min="0" max="720" step="0.5" placeholder="Inherit" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="cp-ov-note">Audit Change Note</label>
+                  <input id="cp-ov-note" type="text" maxlength="300" placeholder="Reason for tier/override change..." />
+                </div>
+              </div>
+
+              <div class="ec-section-card">
+                <div class="ec-section-head">
+                  <strong style="font-size:0.84rem;">Per-Feature Entitlement Overrides</strong>
+                  <button type="button" id="cp-clear-overrides-btn" class="btn btn-sm">Clear All Overrides</button>
+                </div>
+                <div id="cp-feature-overrides-grid" class="cp-override-grid" style="padding:10px 12px;"></div>
+              </div>
+
+              <div class="ec-section-card">
+                <div class="ec-section-head">
+                  <strong style="font-size:0.84rem;">Configuration Snapshots (Safe Monotonic Rollback)</strong>
+                </div>
+                <div id="cp-history-list" style="padding:10px 12px; font-size:0.8rem; color:var(--text-soft);">
+                  No snapshots recorded yet.
+                </div>
+              </div>
+
+              <div class="ec-section-card">
+                <div class="ec-section-head">
+                  <strong style="font-size:0.84rem;">Entitlement &amp; Security Audit History</strong>
+                </div>
+                <div id="cp-audit-list" style="padding:10px 12px; font-size:0.8rem; color:var(--text-soft);">
+                  No entitlement audit entries yet.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 9: MANAGE ADMIN ACCOUNT (SYSTEM OWNER ONLY) -->
     <section id="panel-account" class="panel" role="tabpanel">
       <div class="account-layout">
@@ -2644,6 +2875,7 @@
       function effectiveLicenseStatus(lic) {
         const raw = (lic.status || "").toLowerCase();
         if (raw === "revoked") return "revoked";
+        if (raw === "suspended") return "suspended";
         if (raw === "expired") return "expired";
         if (lic.expires_at) {
           const exp = new Date(lic.expires_at);
@@ -2655,7 +2887,7 @@
       }
 
       function setActiveTab(tabName) {
-        if ((tabName === "account" || tabName === "announcements" || tabName === "plans" || tabName === "client-rbac" || tabName === "engine-control") && !(state.session && state.session.is_owner)) {
+        if ((tabName === "account" || tabName === "announcements" || tabName === "plans" || tabName === "commercial-plans" || tabName === "client-rbac" || tabName === "engine-control") && !(state.session && state.session.is_owner)) {
           return;
         }
         state.activeTab = tabName;
@@ -2674,6 +2906,8 @@
         } else if (tabName === "plans") {
           loadAdminPlans().catch(function () { });
           loadAdminBranding().catch(function () { });
+        } else if (tabName === "commercial-plans") {
+          loadCommercialPlansPanel().catch(function () { });
         } else if (tabName === "client-rbac") {
           loadDeviceRbacAccounts().catch(function () { });
         } else if (tabName === "engine-control") {
@@ -2779,10 +3013,11 @@
 
         const rowsHtml = filtered.map(function (lic) {
           const eff = effectiveLicenseStatus(lic);
-          const badgeCls = eff === "revoked" ? "badge-revoked" : (eff === "expired" ? "badge-expired" : "badge-active");
+          const badgeCls = eff === "revoked" ? "badge-revoked" : (eff === "suspended" ? "badge-suspended" : (eff === "expired" ? "badge-expired" : "badge-active"));
           const statusLabel = eff.charAt(0).toUpperCase() + eff.slice(1);
           const defaultPlan = state.plans && state.plans[lic.plan] ? lic.plan : "monthly";
           const isRevoked = (lic.status || "").toLowerCase() === "revoked";
+          const isSuspended = (lic.status || "").toLowerCase() === "suspended";
           const pendingProvCount = lic.device_id
             ? (state.credentialProvisions || []).filter(function (p) {
               return p.device_id === lic.device_id && !p.consumed_at;
@@ -2812,8 +3047,14 @@
             '<button type="button" class="btn btn-sm" data-lic-action="edit-label" title="Set or update human-friendly display label">Edit Label</button>' +
             (isRevoked
               ? '<button type="button" class="btn btn-success btn-sm" data-lic-action="reactivate">Reactivate</button>'
-              : '<button type="button" class="btn btn-danger-outline btn-sm" data-lic-action="revoke">Revoke</button>' +
-              '<button type="button" class="btn btn-sm" data-lic-action="reactivate">Reactivate</button>') +
+              : (isSuspended
+                ? '<button type="button" class="btn btn-success btn-sm" data-lic-action="reactivate">Resume</button>' +
+                '<button type="button" class="btn btn-danger-outline btn-sm" data-lic-action="revoke">Revoke</button>'
+                : ((state.session && state.session.is_owner)
+                  ? '<button type="button" class="btn btn-sm" data-lic-action="suspend" title="Temporarily suspend this license without deleting customer data">Suspend</button>'
+                  : '') +
+                '<button type="button" class="btn btn-danger-outline btn-sm" data-lic-action="revoke">Revoke</button>' +
+                '<button type="button" class="btn btn-sm" data-lic-action="reactivate">Reactivate</button>')) +
             '<div class="renew-group">' +
             '<select class="plan-select" aria-label="Renewal plan for ' + escapeHtml(lic.license_key) + '">' +
             renderPlanOptions(defaultPlan) +
@@ -2825,7 +3066,8 @@
               '<button type="button" class="btn btn-sm" data-lic-action="unbind-device" data-device-id="' + escapeHtml(lic.device_id) + '" title="Clear bound PC fingerprint so this license can be transferred to a replacement computer">Unbind Device</button>'
               : '') +
             ((state.session && state.session.is_owner)
-              ? '<button type="button" class="btn btn-primary btn-sm" data-lic-action="engine-control" title="View, modify, restrict, and enforce System / Engine settings for this individual license">Engine Control</button>' +
+              ? '<button type="button" class="btn btn-primary btn-sm" data-lic-action="manage-entitlements" title="Assign Basic / Dual-Camera / Complete tier and per-feature overrides">Plan &amp; Entitlements</button>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-lic-action="engine-control" title="View, modify, restrict, and enforce System / Engine settings for this individual license">Engine Control</button>' +
               '<button type="button" class="btn btn-handover btn-sm" data-lic-action="reset-plan" title="Discard elapsed time and start a fresh period from today (handover only)">&#8634; Reset Plan (Handover)</button>'
               : '') +
             '<button type="button" class="btn btn-danger-outline btn-sm" data-lic-action="delete-license" title="Hard-delete this license row (optional separate trial-clear step follows)">Delete License</button>' +
@@ -3282,6 +3524,11 @@
             system_policy_updated: { cls: "badge-owner", txt: "ENGINE POLICY UPDATED" },
             system_policy_reset: { cls: "badge-expired", txt: "ENGINE POLICY RESET" },
             system_policy_copied: { cls: "badge-owner", txt: "ENGINE POLICY COPIED" },
+            commercial_package_updated: { cls: "badge-owner", txt: "PACKAGE UPDATED" },
+            entitlement_updated: { cls: "badge-owner", txt: "ENTITLEMENT UPDATED" },
+            entitlement_rollback: { cls: "badge-expired", txt: "ENTITLEMENT ROLLBACK" },
+            suspended: { cls: "badge-suspended", txt: "SUSPENDED" },
+            client_tamper_alert: { cls: "badge-revoked", txt: "TAMPER ALERT" },
             plan_created: { cls: "badge-owner", txt: "PLAN CREATED" },
             plan_updated: { cls: "badge-owner", txt: "PLAN UPDATED" },
             unbind_device: { cls: "badge-expired", txt: "DEVICE UNBOUND" },
@@ -3923,7 +4170,7 @@
           "Signed in as " + (session.username || "admin") +
           (session.expires_at ? " · Session expires " + formatDate(session.expires_at) : "");
 
-        ["tab-account-btn", "tab-announcements-btn", "tab-plans-btn", "tab-client-rbac-btn", "tab-engine-control-btn", "device-trials-card"].forEach(function (id) {
+        ["tab-account-btn", "tab-announcements-btn", "tab-plans-btn", "tab-commercial-plans-btn", "tab-client-rbac-btn", "tab-engine-control-btn", "device-trials-card"].forEach(function (id) {
           const el = document.getElementById(id);
           if (el) el.classList.toggle("hidden", !isOwner);
         });
@@ -3935,7 +4182,7 @@
 
         const jobs = [loadPending(), loadLicenses(), loadInbox(), loadHistory(), loadAuditLog(), loadSummary()];
         if (session.is_owner) {
-          jobs.push(loadAccountData(), loadBroadcasts(), loadAdminPlans(), loadCredentialProvisions(), loadDeviceRbacAccounts(), loadDeviceTrials(), loadEngineControlList());
+          jobs.push(loadAccountData(), loadBroadcasts(), loadAdminPlans(), loadCommercialPlansPanel(), loadCredentialProvisions(), loadDeviceRbacAccounts(), loadDeviceTrials(), loadEngineControlList());
         }
         await Promise.all(jobs);
       }
@@ -4773,6 +5020,12 @@
             if (err.message !== "Session expired") showToast(err.message, "error");
           });
           return;
+        } else if (action === "manage-entitlements") {
+          setActiveTab("commercial-plans");
+          openCommercialLicenseEntitlement(licenseKey).catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+          return;
         } else if (action === "edit-label") {
           const licObj = state.licenses.find(function (l) { return l.license_key === licenseKey; });
           openEditLabelModal(licenseKey, licObj ? licObj.label : "");
@@ -4786,10 +5039,15 @@
         if (action === "revoke" && !window.confirm("Revoke license " + licenseKey + "?")) {
           return;
         }
+        if (action === "suspend" && !window.confirm("Suspend license " + licenseKey + "? Customer data remains intact and you can resume it later.")) {
+          return;
+        }
 
         let url = "";
         if (action === "revoke") {
           url = "/api/v1/admin/revoke?license_key=" + encodeURIComponent(licenseKey);
+        } else if (action === "suspend") {
+          url = "/api/v1/admin/suspend?license_key=" + encodeURIComponent(licenseKey);
         } else if (action === "reactivate") {
           url = "/api/v1/admin/reactivate?license_key=" + encodeURIComponent(licenseKey);
         } else if (action === "renew") {
@@ -6057,6 +6315,402 @@
             if (err.message !== "Session expired") showToast(err.message, "error");
           } finally {
             ecCopyBtn.disabled = false;
+          }
+        });
+      }
+
+      /* =====================================================================
+         COMMERCIAL PLANS & SIGNED ENTITLEMENTS PANEL
+         ===================================================================== */
+      const cpState = {
+        catalog: null,
+        packages: [],
+        items: [],
+        selectedKey: null,
+        detail: null,
+        draftFeatOverrides: {},
+      };
+
+      async function cpEnsureCatalog() {
+        if (!cpState.catalog) {
+          cpState.catalog = await apiFetch("/api/v1/admin/commercial-packages/catalog");
+        }
+        return cpState.catalog;
+      }
+
+      async function loadCommercialPlansPanel() {
+        if (!(state.session && state.session.is_owner)) return;
+        const [cat, pkgsRes, entsRes] = await Promise.all([
+          cpEnsureCatalog(),
+          apiFetch("/api/v1/admin/commercial-packages"),
+          apiFetch("/api/v1/admin/entitlements"),
+        ]);
+        cpState.catalog = cat;
+        cpState.packages = (pkgsRes && pkgsRes.packages) || [];
+        cpState.items = (entsRes && entsRes.items) || [];
+        const pill = document.getElementById("commercial-plans-count");
+        if (pill) pill.textContent = String(cpState.packages.length || 3);
+        renderCommercialPackages();
+        renderCommercialLicenseList();
+      }
+
+      function renderCommercialPackages() {
+        const root = document.getElementById("cp-packages-container");
+        if (!root) return;
+        const pkgs = cpState.packages || [];
+        const feats = (cpState.catalog && cpState.catalog.features) || [];
+        if (!pkgs.length) {
+          root.innerHTML = '<div class="empty-state">No commercial packages found.</div>';
+          return;
+        }
+        root.innerHTML = pkgs.map(function (pkg) {
+          const tk = pkg.tier_key;
+          const featChecks = feats.map(function (f) {
+            const checked = Boolean(pkg.features && pkg.features[f.key]) ? " checked" : "";
+            return (
+              '<label title="' + escapeHtml(f.description || "") + '">' +
+              '<input type="checkbox" data-cp-pkg-feat="' + escapeHtml(f.key) + '"' + checked + ' />' +
+              '<span>' + escapeHtml(f.label) + '</span>' +
+              '</label>'
+            );
+          }).join("");
+          return (
+            '<div class="cp-pkg-card tier-' + escapeHtml(tk) + '" data-cp-tier="' + escapeHtml(tk) + '">' +
+            '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
+            '<div><strong style="font-size:0.95rem;">' + escapeHtml(pkg.label) + '</strong>' +
+            '<div class="mono" style="font-size:0.74rem; color:var(--text-muted);">' + escapeHtml(tk) + ' · v' + escapeHtml(pkg.package_version || 1) + '</div></div>' +
+            '<span class="badge badge-owner">' + escapeHtml(formatInr(pkg.price_inr)) + '</span>' +
+            '</div>' +
+            '<div class="field" style="margin:0;"><label>Package Title</label>' +
+            '<input type="text" data-cp-field="label" value="' + escapeHtml(pkg.label) + '" /></div>' +
+            '<div class="cp-limits-grid">' +
+            '<div class="field" style="margin:0;"><label>Price (₹)</label>' +
+            '<input type="number" min="0" data-cp-field="price_inr" value="' + escapeHtml(pkg.price_inr) + '" /></div>' +
+            '<div class="field" style="margin:0;"><label>Max Cameras</label>' +
+            '<input type="number" min="1" max="64" data-cp-field="max_cameras" value="' + escapeHtml(pkg.max_cameras) + '" /></div>' +
+            '<div class="field" style="margin:0;"><label>Cloud Storage (GB)</label>' +
+            '<input type="number" min="0" data-cp-field="cloud_storage_gb" value="' + escapeHtml(pkg.cloud_storage_gb) + '" /></div>' +
+            '<div class="field" style="margin:0;"><label>Offline Grace (hrs)</label>' +
+            '<input type="number" min="0" max="720" step="0.5" data-cp-field="offline_grace_hours" value="' + escapeHtml(pkg.offline_grace_hours) + '" /></div>' +
+            '<div class="field" style="margin:0;"><label>Local Clips (MB)</label>' +
+            '<input type="number" min="50" data-cp-field="local_clip_storage_limit_mb" value="' + escapeHtml(pkg.local_clip_storage_limit_mb) + '" /></div>' +
+            '<div class="field" style="margin:0;"><label>Support Days</label>' +
+            '<input type="number" min="0" data-cp-field="support_days" value="' + escapeHtml(pkg.support_days) + '" /></div>' +
+            '</div>' +
+            '<div><div style="font-size:0.75rem; font-weight:600; color:var(--text-soft); margin-bottom:4px;">Included Features (' +
+            Object.values(pkg.features || {}).filter(Boolean).length + '/' + feats.length + ')</div>' +
+            '<div class="cp-feat-list">' + featChecks + '</div></div>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-cp-save-pkg="' + escapeHtml(tk) + '">Save Package</button>' +
+            '</div>'
+          );
+        }).join("");
+      }
+
+      function renderCommercialLicenseList() {
+        const root = document.getElementById("cp-license-list");
+        const meta = document.getElementById("cp-license-list-meta");
+        if (!root) return;
+        const q = ((document.getElementById("cp-license-search") || {}).value || "").trim().toLowerCase();
+        const list = (cpState.items || []).filter(function (it) {
+          if (!q) return true;
+          return (
+            (it.license_key || "").toLowerCase().includes(q) ||
+            (it.label || "").toLowerCase().includes(q) ||
+            (it.commercial_tier || "").toLowerCase().includes(q) ||
+            (it.device_id || "").toLowerCase().includes(q)
+          );
+        });
+        if (meta) meta.textContent = list.length + " licenses";
+        if (!list.length) {
+          root.innerHTML = '<div class="empty-state" style="border:none;">No matching licenses.</div>';
+          return;
+        }
+        root.innerHTML = list.map(function (it) {
+          const activeCls = cpState.selectedKey === it.license_key ? " active" : "";
+          const syncCls = it.sync_status === "synced" ? "badge-active" : (it.sync_status === "pending" ? "badge-pending" : "badge-admin");
+          const tamperBadge = it.last_tamper_alert
+            ? ' <span class="badge badge-revoked" title="' + escapeHtml(it.last_tamper_alert) + '">TAMPER</span>'
+            : '';
+          return (
+            '<div class="ec-lic-item' + activeCls + '" data-cp-license="' + escapeHtml(it.license_key) + '">' +
+            '<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">' +
+            '<strong>' + escapeHtml(it.label || it.license_key) + '</strong>' +
+            '<span class="badge ' + syncCls + '">' + escapeHtml(it.sync_status) + '</span>' +
+            '</div>' +
+            '<div class="mono" style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">' + escapeHtml(it.license_key) + '</div>' +
+            '<div style="font-size:0.75rem; color:var(--text-soft); margin-top:4px;">' +
+            '<span class="badge badge-owner">' + escapeHtml(it.tier_label) + '</span> ' +
+            'v' + escapeHtml(it.entitlement_version) + ' · ' + escapeHtml((it.limits && it.limits.max_cameras) || 1) + ' cam · ' +
+            escapeHtml((it.limits && it.limits.cloud_storage_gb) || 0) + ' GB' + tamperBadge +
+            '</div>' +
+            '</div>'
+          );
+        }).join("");
+      }
+
+      function renderCommercialLicenseEditor() {
+        const ph = document.getElementById("cp-editor-placeholder");
+        const panel = document.getElementById("cp-editor-panel");
+        const d = cpState.detail;
+        if (!d || !d.license || !d.entitlement) {
+          if (ph) ph.classList.remove("hidden");
+          if (panel) panel.classList.add("hidden");
+          return;
+        }
+        if (ph) ph.classList.add("hidden");
+        if (panel) panel.classList.remove("hidden");
+
+        const lic = d.license;
+        const ent = d.entitlement;
+        document.getElementById("cp-sel-title").textContent = lic.label || lic.license_key;
+        document.getElementById("cp-sel-key").textContent = lic.license_key;
+        document.getElementById("cp-sel-tier-badge").textContent = ent.tier_label + " · v" + ent.entitlement_version;
+        const syncEl = document.getElementById("cp-sel-sync-badge");
+        syncEl.textContent = ent.sync_status + (ent.applied_version ? " (client v" + ent.applied_version + ")" : "");
+        syncEl.className = "badge " + (ent.sync_status === "synced" ? "badge-active" : "badge-pending");
+        document.getElementById("cp-sel-meta").textContent =
+          "Status: " + (lic.status || "active").toUpperCase() +
+          " · Device: " + (lic.device_id ? lic.device_id.slice(0, 14) : "Unbound") +
+          (ent.last_synced_at ? " · Last synced: " + formatDate(ent.last_synced_at) : " · Not synced yet");
+
+        const tamperBanner = document.getElementById("cp-tamper-banner");
+        if (ent.last_tamper_alert) {
+          tamperBanner.classList.remove("hidden");
+          tamperBanner.innerHTML = "<strong>Client Tamper Alert (" + escapeHtml(formatDate(ent.last_tamper_at)) + "):</strong> " + escapeHtml(ent.last_tamper_alert);
+        } else {
+          tamperBanner.classList.add("hidden");
+          tamperBanner.textContent = "";
+        }
+
+        const tierSel = document.getElementById("cp-lic-tier");
+        if (tierSel) tierSel.value = ent.commercial_tier || "complete";
+        const limOv = ent.limit_overrides || {};
+        document.getElementById("cp-ov-max-cams").value = limOv.max_cameras !== undefined ? String(limOv.max_cameras) : "";
+        document.getElementById("cp-ov-cloud-gb").value = limOv.cloud_storage_gb !== undefined ? String(limOv.cloud_storage_gb) : "";
+        document.getElementById("cp-ov-local-mb").value = limOv.local_clip_storage_limit_mb !== undefined ? String(limOv.local_clip_storage_limit_mb) : "";
+        document.getElementById("cp-ov-grace-h").value = limOv.offline_grace_hours !== undefined ? String(limOv.offline_grace_hours) : "";
+        document.getElementById("cp-ov-note").value = ent.note || "";
+
+        const feats = (cpState.catalog && cpState.catalog.features) || [];
+        const pkgFeats = ent.package_features || {};
+        const grid = document.getElementById("cp-feature-overrides-grid");
+        grid.innerHTML = feats.map(function (f) {
+          const hasOv = Object.prototype.hasOwnProperty.call(cpState.draftFeatOverrides, f.key);
+          const selVal = hasOv ? (cpState.draftFeatOverrides[f.key] ? "enable" : "disable") : "inherit";
+          const pkgDefaultTxt = pkgFeats[f.key] ? "ON" : "OFF";
+          return (
+            '<div class="cp-override-row' + (hasOv ? ' is-overridden' : '') + '">' +
+            '<div><strong>' + escapeHtml(f.label) + '</strong><div style="font-size:0.72rem; color:var(--text-muted);">Tier default: ' + pkgDefaultTxt + '</div></div>' +
+            '<select data-cp-feat-ov="' + escapeHtml(f.key) + '" style="font-size:0.77rem; padding:4px 6px; border:1px solid var(--border); border-radius:4px;">' +
+            '<option value="inherit"' + (selVal === "inherit" ? " selected" : "") + '>Inherit (' + pkgDefaultTxt + ')</option>' +
+            '<option value="enable"' + (selVal === "enable" ? " selected" : "") + '>Force Enable</option>' +
+            '<option value="disable"' + (selVal === "disable" ? " selected" : "") + '>Force Disable</option>' +
+            '</select>' +
+            '</div>'
+          );
+        }).join("");
+
+        const histRoot = document.getElementById("cp-history-list");
+        const hist = d.history || [];
+        if (!hist.length) {
+          histRoot.innerHTML = '<span style="color:var(--text-muted);">No snapshots recorded yet.</span>';
+        } else {
+          histRoot.innerHTML = hist.map(function (h) {
+            return (
+              '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--border);">' +
+              '<div><strong>v' + escapeHtml(h.entitlement_version) + '</strong> · <span class="badge badge-owner">' + escapeHtml(h.commercial_tier) + '</span> ' +
+              '<span style="color:var(--text-muted);">by ' + escapeHtml(h.actor || "owner") + ' · ' + escapeHtml(formatDate(h.created_at)) + '</span>' +
+              (h.note ? '<div style="font-size:0.76rem; color:var(--text-soft);">' + escapeHtml(h.note) + '</div>' : '') +
+              '</div>' +
+              '<button type="button" class="btn btn-sm" data-cp-rollback="' + escapeHtml(h.id) + '">Rollback</button>' +
+              '</div>'
+            );
+          }).join("");
+        }
+
+        const audRoot = document.getElementById("cp-audit-list");
+        const aud = d.audit_history || [];
+        if (!aud.length) {
+          audRoot.innerHTML = '<span style="color:var(--text-muted);">No entitlement audit entries yet.</span>';
+        } else {
+          audRoot.innerHTML = aud.map(function (a) {
+            return (
+              '<div style="display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-bottom:1px solid var(--border);">' +
+              '<div><strong>' + escapeHtml(a.action) + '</strong> by <span class="mono">' + escapeHtml(a.actor) + '</span> — ' + escapeHtml(a.note || "") + '</div>' +
+              '<span style="color:var(--text-muted); white-space:nowrap;">' + escapeHtml(formatDate(a.created_at)) + '</span>' +
+              '</div>'
+            );
+          }).join("");
+        }
+      }
+
+      async function openCommercialLicenseEntitlement(licenseKey) {
+        await cpEnsureCatalog();
+        cpState.selectedKey = licenseKey;
+        const data = await apiFetch("/api/v1/admin/entitlements/" + encodeURIComponent(licenseKey));
+        cpState.detail = data;
+        cpState.draftFeatOverrides = Object.assign({}, (data.entitlement && data.entitlement.feature_overrides) || {});
+        renderCommercialLicenseList();
+        renderCommercialLicenseEditor();
+      }
+
+      const cpRefreshBtn = document.getElementById("cp-refresh-btn");
+      if (cpRefreshBtn) {
+        cpRefreshBtn.addEventListener("click", function () {
+          loadCommercialPlansPanel().catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+        });
+      }
+
+      const cpPkgContainer = document.getElementById("cp-packages-container");
+      if (cpPkgContainer) {
+        cpPkgContainer.addEventListener("click", async function (evt) {
+          const btn = evt.target.closest("button[data-cp-save-pkg]");
+          if (!btn) return;
+          const tk = btn.dataset.cpSavePkg;
+          const card = btn.closest("[data-cp-tier]");
+          if (!card || !tk) return;
+          const readNum = function (field, isFloat) {
+            const el = card.querySelector('[data-cp-field="' + field + '"]');
+            return el ? (isFloat ? parseFloat(el.value) : parseInt(el.value, 10)) : undefined;
+          };
+          const feats = {};
+          card.querySelectorAll("input[data-cp-pkg-feat]").forEach(function (cb) {
+            feats[cb.dataset.cpPkgFeat] = Boolean(cb.checked);
+          });
+          const labelEl = card.querySelector('[data-cp-field="label"]');
+          btn.disabled = true;
+          btn.textContent = "Saving...";
+          try {
+            const res = await apiFetch("/api/v1/admin/commercial-packages/" + encodeURIComponent(tk), {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                label: labelEl ? labelEl.value.trim() : undefined,
+                price_inr: readNum("price_inr", false),
+                max_cameras: readNum("max_cameras", false),
+                cloud_storage_gb: readNum("cloud_storage_gb", false),
+                local_clip_storage_limit_mb: readNum("local_clip_storage_limit_mb", false),
+                offline_grace_hours: readNum("offline_grace_hours", true),
+                support_days: readNum("support_days", false),
+                features: feats,
+              }),
+            });
+            showToast("Saved package '" + tk + "' (v" + ((res.package && res.package.package_version) || "?") + ", bumped " + (res.bumped_licenses || 0) + " licenses).", "success");
+            await Promise.all([loadCommercialPlansPanel(), loadAuditLog()]);
+            if (cpState.selectedKey) await openCommercialLicenseEntitlement(cpState.selectedKey);
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "Save Package";
+          }
+        });
+      }
+
+      const cpSearchEl = document.getElementById("cp-license-search");
+      if (cpSearchEl) cpSearchEl.addEventListener("input", renderCommercialLicenseList);
+
+      const cpLicListEl = document.getElementById("cp-license-list");
+      if (cpLicListEl) {
+        cpLicListEl.addEventListener("click", function (evt) {
+          const item = evt.target.closest("[data-cp-license]");
+          if (!item) return;
+          openCommercialLicenseEntitlement(item.dataset.cpLicense).catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+        });
+      }
+
+      const cpOvGrid = document.getElementById("cp-feature-overrides-grid");
+      if (cpOvGrid) {
+        cpOvGrid.addEventListener("change", function (evt) {
+          const sel = evt.target.closest("select[data-cp-feat-ov]");
+          if (!sel) return;
+          const fk = sel.dataset.cpFeatOv;
+          if (sel.value === "inherit") delete cpState.draftFeatOverrides[fk];
+          else cpState.draftFeatOverrides[fk] = sel.value === "enable";
+          const row = sel.closest(".cp-override-row");
+          if (row) row.classList.toggle("is-overridden", sel.value !== "inherit");
+        });
+      }
+
+      const cpClearOvBtn = document.getElementById("cp-clear-overrides-btn");
+      if (cpClearOvBtn) {
+        cpClearOvBtn.addEventListener("click", function () {
+          cpState.draftFeatOverrides = {};
+          ["cp-ov-max-cams", "cp-ov-cloud-gb", "cp-ov-local-mb", "cp-ov-grace-h"].forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) el.value = "";
+          });
+          renderCommercialLicenseEditor();
+        });
+      }
+
+      const cpSaveLicBtn = document.getElementById("cp-save-license-btn");
+      if (cpSaveLicBtn) {
+        cpSaveLicBtn.addEventListener("click", async function () {
+          if (!cpState.selectedKey || !cpState.detail) return;
+          const tierVal = (document.getElementById("cp-lic-tier") || {}).value || "complete";
+          const limOv = {};
+          const addLim = function (id, key, isFloat) {
+            const raw = ((document.getElementById(id) || {}).value || "").trim();
+            if (raw !== "") limOv[key] = isFloat ? parseFloat(raw) : parseInt(raw, 10);
+          };
+          addLim("cp-ov-max-cams", "max_cameras", false);
+          addLim("cp-ov-cloud-gb", "cloud_storage_gb", false);
+          addLim("cp-ov-local-mb", "local_clip_storage_limit_mb", false);
+          addLim("cp-ov-grace-h", "offline_grace_hours", true);
+          const noteVal = ((document.getElementById("cp-ov-note") || {}).value || "").trim();
+          const expectedVer = (cpState.detail.entitlement && cpState.detail.entitlement.entitlement_version) || 1;
+          cpSaveLicBtn.disabled = true;
+          cpSaveLicBtn.textContent = "Signing...";
+          try {
+            const res = await apiFetch("/api/v1/admin/entitlements/" + encodeURIComponent(cpState.selectedKey), {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                commercial_tier: tierVal,
+                feature_overrides: cpState.draftFeatOverrides,
+                limit_overrides: limOv,
+                note: noteVal || null,
+                expected_version: expectedVer,
+              }),
+            });
+            showToast("Saved & signed " + res.tier_label + " (v" + res.entitlement_version + ") for " + cpState.selectedKey + ".", "success");
+            await Promise.all([loadCommercialPlansPanel(), openCommercialLicenseEntitlement(cpState.selectedKey), loadAuditLog()]);
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            cpSaveLicBtn.disabled = false;
+            cpSaveLicBtn.textContent = "Save & Sign Entitlements";
+          }
+        });
+      }
+
+      const cpHistRoot = document.getElementById("cp-history-list");
+      if (cpHistRoot) {
+        cpHistRoot.addEventListener("click", async function (evt) {
+          const btn = evt.target.closest("button[data-cp-rollback]");
+          if (!btn || !cpState.selectedKey) return;
+          const hid = parseInt(btn.dataset.cpRollback, 10);
+          if (!hid || !window.confirm("Roll back " + cpState.selectedKey + " to snapshot #" + hid + "? This publishes a new higher entitlement version.")) {
+            return;
+          }
+          btn.disabled = true;
+          try {
+            const res = await apiFetch("/api/v1/admin/entitlements/" + encodeURIComponent(cpState.selectedKey) + "/rollback", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ history_id: hid }),
+            });
+            showToast("Rolled back " + cpState.selectedKey + " to " + res.tier_label + " (new v" + res.entitlement_version + ").", "success");
+            await Promise.all([loadCommercialPlansPanel(), openCommercialLicenseEntitlement(cpState.selectedKey), loadAuditLog()]);
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            btn.disabled = false;
           }
         });
       }
