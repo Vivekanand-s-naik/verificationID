@@ -56,6 +56,7 @@ class FakePostgresDB:
         self.remote_credential_provisions: list[dict] = []
         self.device_rbac_accounts: dict[tuple[str, str], dict] = {}
         self.license_messages: list[dict] = []
+        self.license_system_policies: dict[str, dict] = {}
         self._next_sub_id = 1
         self._next_admin_id = 1
         self._next_audit_id = 1
@@ -183,6 +184,7 @@ class _FakeCursor:
             key = params[0]
             if key in self.db.licenses:
                 del self.db.licenses[key]
+                self.db.license_system_policies.pop(key, None)
                 self.rowcount = 1
             return
 
@@ -766,6 +768,106 @@ class _FakeCursor:
             matches = [m for m in self.db.contact_messages if m["device_id"] == params[0]]
             matches.sort(key=lambda m: (m["received_at"], m["id"]), reverse=True)
             self._rows = [{"received_at": matches[0]["received_at"]}] if matches else []
+            return
+
+        if "FROM license_audit_log WHERE license_key = %s AND action IN ('system_policy_updated', 'system_policy_reset', 'system_policy_copied')" in norm:
+            key = params[0]
+            allowed_actions = {"system_policy_updated", "system_policy_reset", "system_policy_copied"}
+            matches = [
+                dict(r) for r in self.db.audit_log
+                if r.get("license_key") == key and r.get("action") in allowed_actions
+            ]
+            matches.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+            self._rows = matches[:20]
+            return
+
+        if "FROM license_system_policies WHERE license_key = %s" in norm:
+            key = params[0]
+            row = self.db.license_system_policies.get(key)
+            self._rows = [dict(row)] if row is not None else []
+            return
+
+        if "FROM license_system_policies" in norm and norm.startswith("SELECT"):
+            self._rows = [dict(v) for v in self.db.license_system_policies.values()]
+            return
+
+        if norm.startswith("INSERT INTO license_system_policies ( license_key, policy_version, schema_version, rules_json, policy_sha256, updated_at, updated_by, reported_state_json, reported_at, applied_version, applied_sha256, client_app_version, last_sync_error )"):
+            (key, schema_ver, empty_sha, upd_at, rep_json, rep_at, app_ver_i, app_sha, cli_ver, sync_err) = params
+            self.db.license_system_policies[key] = {
+                "license_key": key,
+                "policy_version": 0,
+                "schema_version": int(schema_ver),
+                "rules_json": "{}",
+                "policy_sha256": empty_sha,
+                "note": None,
+                "updated_at": upd_at,
+                "updated_by": "system",
+                "reported_state_json": rep_json,
+                "reported_at": rep_at,
+                "applied_version": app_ver_i,
+                "applied_sha256": app_sha,
+                "client_app_version": cli_ver,
+                "last_sync_error": sync_err,
+            }
+            self.rowcount = 1
+            return
+
+        if norm.startswith("INSERT INTO license_system_policies ( license_key, policy_version, schema_version, rules_json, policy_sha256, note, updated_at, updated_by )"):
+            if "VALUES (%s, %s, %s, '{}', %s, %s, %s, %s)" in norm:
+                key, pol_ver, schema_ver, pol_sha, note, upd_at, upd_by = params
+                rules_json = "{}"
+            else:
+                key, pol_ver, schema_ver, rules_json, pol_sha, note, upd_at, upd_by = params
+            self.db.license_system_policies[key] = {
+                "license_key": key,
+                "policy_version": int(pol_ver),
+                "schema_version": int(schema_ver),
+                "rules_json": rules_json,
+                "policy_sha256": pol_sha,
+                "note": note,
+                "updated_at": upd_at,
+                "updated_by": upd_by,
+                "reported_state_json": None,
+                "reported_at": None,
+                "applied_version": None,
+                "applied_sha256": None,
+                "client_app_version": None,
+                "last_sync_error": None,
+            }
+            self.rowcount = 1
+            return
+
+        if norm.startswith("UPDATE license_system_policies SET reported_state_json = %s"):
+            rep_json, rep_at, app_ver_i, app_sha, cli_ver, sync_err, key = params
+            if key in self.db.license_system_policies:
+                self.db.license_system_policies[key].update({
+                    "reported_state_json": rep_json,
+                    "reported_at": rep_at,
+                    "applied_version": app_ver_i,
+                    "applied_sha256": app_sha,
+                    "client_app_version": cli_ver,
+                    "last_sync_error": sync_err,
+                })
+                self.rowcount = 1
+            return
+
+        if norm.startswith("UPDATE license_system_policies SET policy_version = %s"):
+            if "rules_json = '{}'" in norm:
+                pol_ver, schema_ver, pol_sha, note, upd_at, upd_by, key = params
+                rules_json = "{}"
+            else:
+                pol_ver, schema_ver, rules_json, pol_sha, note, upd_at, upd_by, key = params
+            if key in self.db.license_system_policies:
+                self.db.license_system_policies[key].update({
+                    "policy_version": int(pol_ver),
+                    "schema_version": int(schema_ver),
+                    "rules_json": rules_json,
+                    "policy_sha256": pol_sha,
+                    "note": note,
+                    "updated_at": upd_at,
+                    "updated_by": upd_by,
+                })
+                self.rowcount = 1
             return
 
         if norm.startswith("INSERT INTO contact_messages"):

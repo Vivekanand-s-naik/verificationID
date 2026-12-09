@@ -26,6 +26,18 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
+
+from system_engine_catalog import (
+    OPTIONS_BY_KEY as SYSTEM_POLICY_OPTIONS_BY_KEY,
+    SCHEMA_VERSION as SYSTEM_POLICY_SCHEMA_VERSION,
+    canonical_rules_json as canonical_system_policy_rules_json,
+    compute_policy_sha256 as compute_system_policy_sha256,
+    export_catalog_for_ui as export_system_policy_catalog,
+    normalize_policy_rules as normalize_system_policy_rules,
+    redact_policy_rules_for_admin as redact_system_policy_rules_for_admin,
+    redact_reported_state as redact_system_reported_state,
+    summarize_policy_counts as summarize_system_policy_counts,
+)
 logger = logging.getLogger("license_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -516,6 +528,30 @@ def init_db():
                 ON license_messages (license_key, sender_type, idempotency_key)
                 WHERE idempotency_key IS NOT NULL
             """)
+
+            # Per-license centralized System / Engine Remote Control policies (versioned, isolated per license)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS license_system_policies (
+                    license_key TEXT PRIMARY KEY REFERENCES licenses(license_key) ON DELETE CASCADE,
+                    policy_version INTEGER NOT NULL DEFAULT 0,
+                    schema_version INTEGER NOT NULL DEFAULT 1,
+                    rules_json TEXT NOT NULL DEFAULT '{}',
+                    policy_sha256 TEXT NOT NULL DEFAULT '',
+                    note TEXT,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_by TEXT,
+                    reported_state_json TEXT,
+                    reported_at TIMESTAMPTZ,
+                    applied_version INTEGER,
+                    applied_sha256 TEXT,
+                    client_app_version TEXT,
+                    last_sync_error TEXT
+                )
+            """)
+            cur.execute("ALTER TABLE license_system_policies ADD COLUMN IF NOT EXISTS note TEXT")
+            cur.execute("ALTER TABLE license_system_policies ADD COLUMN IF NOT EXISTS applied_sha256 TEXT")
+            cur.execute("ALTER TABLE license_system_policies ADD COLUMN IF NOT EXISTS client_app_version TEXT")
+            cur.execute("ALTER TABLE license_system_policies ADD COLUMN IF NOT EXISTS last_sync_error TEXT")
 
             _seed_default_plans(cur)
             _seed_default_system_settings(cur)
@@ -1230,6 +1266,112 @@ def _sign_offline_lease(
         "payload_b64": base64.b64encode(payload_bytes).decode("ascii"),
         "signature_b64": base64.b64encode(sig_bytes).decode("ascii"),
     }
+
+
+def _sign_system_policy(
+    *,
+    license_key: str,
+    device_id: str,
+    policy_version: int,
+    schema_version: int,
+    policy_sha256: str,
+    rules: dict,
+    updated_at: datetime | None,
+    issued_at: datetime,
+) -> dict | None:
+    """
+    Create an Ed25519-signed System / Engine Remote Control policy envelope bound
+    cryptographically to this exact device_id, license_key SHA-256 hash, monotonic
+    policy_version, policy_sha256, and canonical rules map.
+    """
+    priv = _load_ed25519_private_key()
+    if priv is None:
+        logger.warning(
+            "LICENSE_SIGNING_PRIVATE_KEY_B64 is not configured; returning system_policy without Ed25519 signature."
+        )
+        return None
+
+    issued_utc = _as_utc(issued_at) or _utc_now()
+    upd_utc = _as_utc(updated_at)
+    claims = {
+        "v": 1,
+        "typ": "system_policy",
+        "device_id": str(device_id).strip(),
+        "license_key_sha256": hashlib.sha256(license_key.strip().encode("utf-8")).hexdigest(),
+        "policy_version": int(policy_version),
+        "schema_version": int(schema_version),
+        "policy_sha256": str(policy_sha256),
+        "updated_at": upd_utc.isoformat() if upd_utc is not None else None,
+        "issued_at": issued_utc.isoformat(),
+        "issued_at_epoch": int(issued_utc.timestamp()),
+        "rules": rules or {},
+    }
+    payload_bytes = json.dumps(claims, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    sig_bytes = priv.sign(payload_bytes)
+    return {
+        "alg": "Ed25519",
+        "payload_b64": base64.b64encode(payload_bytes).decode("ascii"),
+        "signature_b64": base64.b64encode(sig_bytes).decode("ascii"),
+    }
+
+
+def _parse_policy_json(raw: str | None) -> dict:
+    if not raw or not isinstance(raw, str):
+        return {}
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _fetch_system_policy_row(cur, license_key: str) -> dict | None:
+    cur.execute(
+        """
+        SELECT license_key, policy_version, schema_version, rules_json, policy_sha256,
+               note, updated_at, updated_by, reported_state_json, reported_at,
+               applied_version, applied_sha256, client_app_version, last_sync_error
+        FROM license_system_policies
+        WHERE license_key = %s
+        """,
+        (license_key,),
+    )
+    return cur.fetchone()
+
+
+def _fetch_system_policy_summary(cur, license_key: str) -> dict:
+    """Lightweight version hint piggybacked onto /api/v1/validate & /api/v1/activate-device."""
+    try:
+        row = _fetch_system_policy_row(cur, license_key)
+    except Exception:
+        row = None
+    if row is None:
+        empty_sha = compute_system_policy_sha256({})
+        return {
+            "policy_version": 0,
+            "schema_version": SYSTEM_POLICY_SCHEMA_VERSION,
+            "policy_sha256": empty_sha,
+            "has_policy": False,
+            "updated_at": None,
+        }
+    rules = _parse_policy_json(row.get("rules_json"))
+    sha = str(row.get("policy_sha256") or "") or compute_system_policy_sha256(rules)
+    ver = int(row.get("policy_version") or 0)
+    return {
+        "policy_version": ver,
+        "schema_version": int(row.get("schema_version") or SYSTEM_POLICY_SCHEMA_VERSION),
+        "policy_sha256": sha,
+        "has_policy": bool(rules) or ver > 0,
+        "updated_at": _iso_utc(row.get("updated_at")),
+    }
+
+
+def _derive_policy_sync_status(policy_version: int, applied_version: int | None, reported_at: datetime | None, rules: dict) -> str:
+    if policy_version <= 0 and not rules:
+        return "customer_managed" if reported_at is not None else "unconfigured"
+    if applied_version is not None and int(applied_version) >= int(policy_version):
+        return "synced"
+    return "pending"
 
 
 def _record_and_check_unknown_key_rate_limit(ip: str) -> None:
@@ -1970,6 +2112,7 @@ class ValidateResponse(BaseModel):
     offline_lease: dict | None = None
     pending_credential_provisions: list[dict] = []
     branding: dict | None = None
+    system_policy: dict | None = None
 
 
 class ActivateDeviceRequest(BaseModel):
@@ -1988,6 +2131,28 @@ class ActivateDeviceResponse(BaseModel):
     newly_provisioned: bool = False
     pending_credential_provisions: list[dict] = []
     branding: dict | None = None
+    system_policy: dict | None = None
+
+
+class SyncSystemPolicyRequest(BaseModel):
+    license_key: str
+    device_id: str
+    app_version: str = ""
+    applied_version: int | None = None
+    applied_sha256: str | None = None
+    effective_state: dict | None = None
+    sync_error: str | None = None
+
+
+class AdminUpdateSystemPolicyRequest(BaseModel):
+    rules: dict = {}
+    note: str | None = None
+    expected_version: int | None = None
+
+
+class AdminCopySystemPolicyRequest(BaseModel):
+    source_license_key: str
+    note: str | None = None
 
 
 class PasswordResetEmailRelayRequest(BaseModel):
@@ -2333,6 +2498,7 @@ def validate(req: ValidateRequest, request: Request):
                 )
                 pending_creds = _fetch_pending_credential_provisions(cur, req_device_id)
                 branding_summary = _fetch_branding_summary(cur)
+                policy_summary = _fetch_system_policy_summary(cur, req_key)
                 return ValidateResponse(
                     status="active",
                     expires_at=expires_iso,
@@ -2341,6 +2507,7 @@ def validate(req: ValidateRequest, request: Request):
                     offline_lease=offline_lease,
                     pending_credential_provisions=pending_creds,
                     branding=branding_summary,
+                    system_policy=policy_summary,
                 )
 
             return ValidateResponse(
@@ -2408,6 +2575,7 @@ def _activate_response_for_existing_row(
         )
         pending_creds = _fetch_pending_credential_provisions(cur, req_device_id)
         branding_summary = _fetch_branding_summary(cur)
+        policy_summary = _fetch_system_policy_summary(cur, lic_key)
         return ActivateDeviceResponse(
             status="active",
             license_key=lic_key,
@@ -2418,6 +2586,7 @@ def _activate_response_for_existing_row(
             newly_provisioned=newly_provisioned,
             pending_credential_provisions=pending_creds,
             branding=branding_summary,
+            system_policy=policy_summary,
         )
 
     return ActivateDeviceResponse(
@@ -6496,6 +6665,590 @@ def admin_reset_branding_logo(auth: dict = Depends(_require_owner_or_token)):
 
     logger.info("[BRANDING LOGO RESET] actor=%s version=%s", actor, new_version)
     return {"ok": True, "branding": _serialize_branding_public(updated_row, include_data_uri=True)}
+
+
+# ==============================================================================
+# CENTRALIZED SYSTEM / ENGINE REMOTE CONTROL (PER-LICENSE VERSIONED POLICIES)
+# ==============================================================================
+
+
+@app.post("/api/v1/system-policy/sync")
+def sync_client_system_policy(
+    req: SyncSystemPolicyRequest,
+    x_license_key: str | None = Header(default=None),
+    x_device_id: str | None = Header(default=None),
+):
+    """
+    Authenticated bound-device endpoint for ANPR Gate installations to:
+      1. Report their current effective System/Engine settings (with secrets strictly redacted),
+         applied policy version, and any sync error back to the VerificationId Admin Panel.
+      2. Fetch their latest individual license System/Engine policy wrapped in an Ed25519-signed
+         envelope cryptographically bound to `(license_key, device_id, policy_version, rules)`.
+    Strictly rejects unknown, revoked, expired, unbound, or device-mismatched requests.
+    """
+    lic_key = (req.license_key or "").strip()
+    dev_id = (req.device_id or "").strip()
+    if not lic_key or len(dev_id) < 4:
+        raise HTTPException(status_code=400, detail="license_key and valid device_id are required.")
+    if x_license_key is not None and x_license_key.strip() and x_license_key.strip() != lic_key:
+        raise HTTPException(status_code=403, detail="Header X-License-Key does not match request body.")
+    if x_device_id is not None and x_device_id.strip() and x_device_id.strip() != dev_id:
+        raise HTTPException(status_code=403, detail="Header X-Device-Id does not match request body.")
+
+    now = _utc_now()
+    reported_clean = redact_system_reported_state(req.effective_state) if req.effective_state is not None else None
+    reported_json = json.dumps(reported_clean, sort_keys=True, separators=(",", ":")) if reported_clean is not None else None
+    app_ver = (req.app_version or "").strip()[:64] or None
+    applied_ver = int(req.applied_version) if req.applied_version is not None else None
+    applied_sha = (req.applied_sha256 or "").strip()[:128] or None
+    sync_err = (req.sync_error or "").strip()[:500] or None
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT license_key, device_id, status, expires_at FROM licenses WHERE license_key = %s",
+                (lic_key,),
+            )
+            lic_row = cur.fetchone()
+            if lic_row is None:
+                raise HTTPException(status_code=403, detail="License key not recognized.")
+            status = (lic_row.get("status") or "").strip().lower()
+            exp = _as_utc(lic_row.get("expires_at"))
+            if status == "revoked":
+                raise HTTPException(status_code=403, detail="License is revoked.")
+            if status == "expired" or (exp is not None and exp <= now):
+                raise HTTPException(status_code=403, detail="License is expired.")
+            if status != "active":
+                raise HTTPException(status_code=403, detail="License is not active.")
+            bound_dev = (lic_row.get("device_id") or "").strip()
+            if not bound_dev or bound_dev != dev_id:
+                raise HTTPException(status_code=403, detail="License key is not bound to this device.")
+
+            existing = _fetch_system_policy_row(cur, lic_key)
+            if existing is None:
+                empty_sha = compute_system_policy_sha256({})
+                cur.execute(
+                    """
+                    INSERT INTO license_system_policies (
+                        license_key, policy_version, schema_version, rules_json, policy_sha256,
+                        updated_at, updated_by, reported_state_json, reported_at,
+                        applied_version, applied_sha256, client_app_version, last_sync_error
+                    )
+                    VALUES (%s, 0, %s, '{}', %s, %s, 'system', %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        lic_key,
+                        SYSTEM_POLICY_SCHEMA_VERSION,
+                        empty_sha,
+                        now,
+                        reported_json,
+                        now,
+                        applied_ver,
+                        applied_sha,
+                        app_ver,
+                        sync_err,
+                    ),
+                )
+                pol_row = _fetch_system_policy_row(cur, lic_key)
+            else:
+                new_reported_json = reported_json if reported_json is not None else existing.get("reported_state_json")
+                new_applied_ver = applied_ver if applied_ver is not None else existing.get("applied_version")
+                new_applied_sha = applied_sha if applied_sha is not None else existing.get("applied_sha256")
+                new_app_ver = app_ver if app_ver is not None else existing.get("client_app_version")
+                cur.execute(
+                    """
+                    UPDATE license_system_policies
+                    SET reported_state_json = %s,
+                        reported_at = %s,
+                        applied_version = %s,
+                        applied_sha256 = %s,
+                        client_app_version = %s,
+                        last_sync_error = %s
+                    WHERE license_key = %s
+                    """,
+                    (
+                        new_reported_json,
+                        now,
+                        new_applied_ver,
+                        new_applied_sha,
+                        new_app_ver,
+                        sync_err,
+                        lic_key,
+                    ),
+                )
+                pol_row = _fetch_system_policy_row(cur, lic_key)
+
+    rules = _parse_policy_json((pol_row or {}).get("rules_json"))
+    pol_ver = int((pol_row or {}).get("policy_version") or 0)
+    schema_ver = int((pol_row or {}).get("schema_version") or SYSTEM_POLICY_SCHEMA_VERSION)
+    pol_sha = str((pol_row or {}).get("policy_sha256") or "") or compute_system_policy_sha256(rules)
+    upd_at = _as_utc((pol_row or {}).get("updated_at"))
+    signed_policy = _sign_system_policy(
+        license_key=lic_key,
+        device_id=dev_id,
+        policy_version=pol_ver,
+        schema_version=schema_ver,
+        policy_sha256=pol_sha,
+        rules=rules,
+        updated_at=upd_at,
+        issued_at=now,
+    )
+    return {
+        "ok": True,
+        "license_key": lic_key,
+        "policy_version": pol_ver,
+        "schema_version": schema_ver,
+        "policy_sha256": pol_sha,
+        "updated_at": _iso_utc(upd_at),
+        "updated_by": (pol_row or {}).get("updated_by"),
+        "rules": rules,
+        "signed_policy": signed_policy,
+        "synced_at": now.isoformat(),
+    }
+
+
+@app.get("/api/v1/admin/system-policy/catalog")
+def admin_get_system_policy_catalog(_auth: dict = Depends(_require_owner_or_token)):
+    """SystemOwner-only canonical schema of all remotely manageable System/Engine options."""
+    return export_system_policy_catalog()
+
+
+@app.get("/api/v1/admin/system-policies")
+def admin_list_system_policies(_auth: dict = Depends(_require_owner_or_token)):
+    """SystemOwner-only overview of all individual licenses and their remote policy sync state."""
+    now = _utc_now()
+    _, online_threshold_s = _get_online_threshold_seconds()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT license_key, status, plan, expires_at, device_id,
+                       app_version, last_seen, note, label
+                FROM licenses
+                ORDER BY license_key ASC
+                """
+            )
+            lic_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT license_key, policy_version, schema_version, rules_json, policy_sha256,
+                       note, updated_at, updated_by, reported_state_json, reported_at,
+                       applied_version, applied_sha256, client_app_version, last_sync_error
+                FROM license_system_policies
+                """
+            )
+            pol_rows = cur.fetchall()
+
+    pol_by_key = {str(r["license_key"]): r for r in pol_rows}
+    items = []
+    for lic in lic_rows:
+        key = str(lic["license_key"])
+        pol = pol_by_key.get(key)
+        rules = _parse_policy_json(pol.get("rules_json")) if pol else {}
+        ver = int(pol.get("policy_version") or 0) if pol else 0
+        applied_ver = pol.get("applied_version") if pol else None
+        rep_at = _as_utc(pol.get("reported_at")) if pol else None
+        run_status, run_label, age_s = _compute_running_status(lic.get("last_seen"), now, online_threshold_s)
+        items.append(
+            {
+                "license_key": key,
+                "label": lic.get("label") or "",
+                "note": lic.get("note") or "",
+                "license_status": (lic.get("status") or "").strip().lower(),
+                "plan": (lic.get("plan") or "trial").strip().lower(),
+                "expires_at": _iso_utc(lic.get("expires_at")),
+                "device_id": lic.get("device_id") or "",
+                "app_version": (pol.get("client_app_version") if pol else None) or lic.get("app_version") or "",
+                "running_status": run_status,
+                "running_label": run_label,
+                "last_seen": _iso_utc(lic.get("last_seen")),
+                "last_seen_age_seconds": age_s,
+                "policy_version": ver,
+                "applied_version": int(applied_ver) if applied_ver is not None else None,
+                "sync_status": _derive_policy_sync_status(ver, applied_ver, rep_at, rules),
+                "counts": summarize_system_policy_counts(rules),
+                "updated_at": _iso_utc(pol.get("updated_at")) if pol else None,
+                "updated_by": pol.get("updated_by") if pol else None,
+                "reported_at": _iso_utc(rep_at),
+                "has_reported_state": bool(pol and pol.get("reported_state_json")),
+                "last_sync_error": (pol.get("last_sync_error") or "") if pol else "",
+            }
+        )
+    return {"items": items, "total": len(items), "schema_version": SYSTEM_POLICY_SCHEMA_VERSION}
+
+
+@app.get("/api/v1/admin/system-policies/{license_key}")
+def admin_get_license_system_policy(
+    license_key: str,
+    _auth: dict = Depends(_require_owner_or_token),
+):
+    """SystemOwner-only detail endpoint for a single license's policy, live reported state, and audit trail."""
+    key = (license_key or "").strip()
+    now = _utc_now()
+    _, online_threshold_s = _get_online_threshold_seconds()
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT license_key, status, plan, expires_at, device_id,
+                       app_version, last_seen, note, label
+                FROM licenses
+                WHERE license_key = %s
+                """,
+                (key,),
+            )
+            lic = cur.fetchone()
+            if lic is None:
+                raise HTTPException(status_code=404, detail="License key not found.")
+            pol = _fetch_system_policy_row(cur, key)
+            cur.execute(
+                """
+                SELECT id, license_key, action, actor, note, created_at
+                FROM license_audit_log
+                WHERE license_key = %s
+                  AND action IN ('system_policy_updated', 'system_policy_reset', 'system_policy_copied')
+                ORDER BY created_at DESC, id DESC
+                LIMIT 20
+                """,
+                (key,),
+            )
+            audit_rows = cur.fetchall()
+
+    raw_rules = _parse_policy_json(pol.get("rules_json")) if pol else {}
+    redacted_rules = redact_system_policy_rules_for_admin(raw_rules)
+    reported_state = _parse_policy_json(pol.get("reported_state_json")) if pol else {}
+    ver = int(pol.get("policy_version") or 0) if pol else 0
+    applied_ver = pol.get("applied_version") if pol else None
+    rep_at = _as_utc(pol.get("reported_at")) if pol else None
+    pol_sha = (str(pol.get("policy_sha256") or "") if pol else "") or compute_system_policy_sha256(raw_rules)
+    run_status, run_label, age_s = _compute_running_status(lic.get("last_seen"), now, online_threshold_s)
+
+    return {
+        "license": {
+            "license_key": key,
+            "label": lic.get("label") or "",
+            "note": lic.get("note") or "",
+            "status": (lic.get("status") or "").strip().lower(),
+            "plan": (lic.get("plan") or "trial").strip().lower(),
+            "expires_at": _iso_utc(lic.get("expires_at")),
+            "device_id": lic.get("device_id") or "",
+            "app_version": (pol.get("client_app_version") if pol else None) or lic.get("app_version") or "",
+            "running_status": run_status,
+            "running_label": run_label,
+            "last_seen": _iso_utc(lic.get("last_seen")),
+            "last_seen_age_seconds": age_s,
+        },
+        "policy": {
+            "license_key": key,
+            "policy_version": ver,
+            "schema_version": int((pol.get("schema_version") if pol else None) or SYSTEM_POLICY_SCHEMA_VERSION),
+            "policy_sha256": pol_sha,
+            "rules": redacted_rules,
+            "counts": summarize_system_policy_counts(raw_rules),
+            "note": (pol.get("note") or "") if pol else "",
+            "updated_at": _iso_utc(pol.get("updated_at")) if pol else None,
+            "updated_by": pol.get("updated_by") if pol else None,
+            "applied_version": int(applied_ver) if applied_ver is not None else None,
+            "applied_sha256": (pol.get("applied_sha256") or "") if pol else "",
+            "sync_status": _derive_policy_sync_status(ver, applied_ver, rep_at, raw_rules),
+            "reported_at": _iso_utc(rep_at),
+            "reported_state": reported_state,
+            "client_app_version": (pol.get("client_app_version") or "") if pol else "",
+            "last_sync_error": (pol.get("last_sync_error") or "") if pol else "",
+        },
+        "audit_history": [
+            {
+                "id": r.get("id"),
+                "action": r.get("action"),
+                "actor": r.get("actor"),
+                "note": r.get("note"),
+                "created_at": _iso_utc(r.get("created_at")),
+            }
+            for r in audit_rows
+        ],
+    }
+
+
+@app.put("/api/v1/admin/system-policies/{license_key}")
+def admin_update_license_system_policy(
+    license_key: str,
+    req: AdminUpdateSystemPolicyRequest,
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    SystemOwner-only endpoint to create/update an individual license's System/Engine policy.
+    Validates every option strictly, atomically increments `policy_version`, preserves
+    individual customer isolation, and logs a secret-free audit entry.
+    """
+    key = (license_key or "").strip()
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+    note_clean = (req.note or "").strip()[:300] or None
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT license_key FROM licenses WHERE license_key = %s FOR UPDATE", (key,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="License key not found.")
+
+            existing = _fetch_system_policy_row(cur, key)
+            prev_ver = int(existing.get("policy_version") or 0) if existing else 0
+            if req.expected_version is not None and int(req.expected_version) != prev_ver:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Policy version conflict: expected v{req.expected_version}, server is on v{prev_ver}. Reload and retry.",
+                )
+
+            existing_rules = _parse_policy_json(existing.get("rules_json")) if existing else {}
+            try:
+                normalized_rules = normalize_system_policy_rules(
+                    req.rules,
+                    existing_rules=existing_rules,
+                    allow_keep_secret_sentinel=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            new_ver = prev_ver + 1
+            rules_json = canonical_system_policy_rules_json(normalized_rules)
+            pol_sha = compute_system_policy_sha256(normalized_rules)
+
+            if existing is None:
+                cur.execute(
+                    """
+                    INSERT INTO license_system_policies (
+                        license_key, policy_version, schema_version, rules_json, policy_sha256,
+                        note, updated_at, updated_by
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (key, new_ver, SYSTEM_POLICY_SCHEMA_VERSION, rules_json, pol_sha, note_clean, now, actor),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE license_system_policies
+                    SET policy_version = %s,
+                        schema_version = %s,
+                        rules_json = %s,
+                        policy_sha256 = %s,
+                        note = %s,
+                        updated_at = %s,
+                        updated_by = %s
+                    WHERE license_key = %s
+                    """,
+                    (new_ver, SYSTEM_POLICY_SCHEMA_VERSION, rules_json, pol_sha, note_clean, now, actor, key),
+                )
+
+            counts = summarize_system_policy_counts(normalized_rules)
+            changed_keys = sorted(
+                k for k in (set(existing_rules.keys()) | set(normalized_rules.keys()))
+                if existing_rules.get(k) != normalized_rules.get(k)
+            )
+            keys_preview = ", ".join(changed_keys[:10]) + (f" (+{len(changed_keys) - 10} more)" if len(changed_keys) > 10 else "")
+            audit_note = (
+                f"Policy v{prev_ver}->v{new_ver} (enforced={counts['enforced']}, locked={counts['locked']}, "
+                f"recommended={counts['recommended']}, restricted={counts['restricted']})"
+                + (f"; changed=[{keys_preview}]" if keys_preview else "")
+                + (f"; note={note_clean}" if note_clean else "")
+            )
+            _record_license_audit(
+                cur,
+                license_key=key,
+                action="system_policy_updated",
+                actor=actor,
+                note=audit_note,
+            )
+
+    logger.info(
+        "[SYSTEM POLICY UPDATED] actor=%s key=%s version=%d->%d sha=%s counts=%s",
+        actor,
+        key,
+        prev_ver,
+        new_ver,
+        pol_sha[:12],
+        counts,
+    )
+    return {
+        "ok": True,
+        "license_key": key,
+        "policy_version": new_ver,
+        "schema_version": SYSTEM_POLICY_SCHEMA_VERSION,
+        "policy_sha256": pol_sha,
+        "rules": redact_system_policy_rules_for_admin(normalized_rules),
+        "counts": counts,
+        "note": note_clean or "",
+        "updated_at": now.isoformat(),
+        "updated_by": actor,
+    }
+
+
+@app.post("/api/v1/admin/system-policies/{license_key}/reset")
+def admin_reset_license_system_policy(
+    license_key: str,
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    SystemOwner-only endpoint to reset an individual license back to fully customer-managed
+    (`rules = {}`), incrementing `policy_version` monotonically so the client cleanly releases locks.
+    """
+    key = (license_key or "").strip()
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+    empty_sha = compute_system_policy_sha256({})
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT license_key FROM licenses WHERE license_key = %s FOR UPDATE", (key,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="License key not found.")
+            existing = _fetch_system_policy_row(cur, key)
+            prev_ver = int(existing.get("policy_version") or 0) if existing else 0
+            new_ver = prev_ver + 1
+            if existing is None:
+                cur.execute(
+                    """
+                    INSERT INTO license_system_policies (
+                        license_key, policy_version, schema_version, rules_json, policy_sha256,
+                        note, updated_at, updated_by
+                    )
+                    VALUES (%s, %s, %s, '{}', %s, %s, %s, %s)
+                    """,
+                    (key, new_ver, SYSTEM_POLICY_SCHEMA_VERSION, empty_sha, "Reset to customer-managed", now, actor),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE license_system_policies
+                    SET policy_version = %s,
+                        schema_version = %s,
+                        rules_json = '{}',
+                        policy_sha256 = %s,
+                        note = %s,
+                        updated_at = %s,
+                        updated_by = %s
+                    WHERE license_key = %s
+                    """,
+                    (new_ver, SYSTEM_POLICY_SCHEMA_VERSION, empty_sha, "Reset to customer-managed", now, actor, key),
+                )
+            _record_license_audit(
+                cur,
+                license_key=key,
+                action="system_policy_reset",
+                actor=actor,
+                note=f"Reset license System/Engine policy to customer-managed (v{prev_ver}->v{new_ver})",
+            )
+
+    logger.info("[SYSTEM POLICY RESET] actor=%s key=%s version=%d->%d", actor, key, prev_ver, new_ver)
+    return {
+        "ok": True,
+        "license_key": key,
+        "policy_version": new_ver,
+        "policy_sha256": empty_sha,
+        "rules": {},
+        "counts": summarize_system_policy_counts({}),
+        "updated_at": now.isoformat(),
+        "updated_by": actor,
+    }
+
+
+@app.post("/api/v1/admin/system-policies/{license_key}/copy-from")
+def admin_copy_license_system_policy(
+    license_key: str,
+    req: AdminCopySystemPolicyRequest,
+    auth: dict = Depends(_require_owner_or_token),
+):
+    """
+    SystemOwner-only endpoint to clone non-secret policy rules from another license into
+    `license_key`. Secret fields (such as Telegram bot tokens) are strictly excluded so
+    customer credentials are never copied across licenses.
+    """
+    target_key = (license_key or "").strip()
+    source_key = (req.source_license_key or "").strip()
+    if not source_key or source_key == target_key:
+        raise HTTPException(status_code=400, detail="Provide a distinct source_license_key.")
+    actor = str(auth.get("username") or auth.get("auth_type") or "owner")
+    now = _utc_now()
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT license_key FROM licenses WHERE license_key = %s FOR UPDATE", (target_key,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Target license key not found.")
+            cur.execute("SELECT license_key FROM licenses WHERE license_key = %s", (source_key,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Source license key not found.")
+
+            src_pol = _fetch_system_policy_row(cur, source_key)
+            src_rules = _parse_policy_json(src_pol.get("rules_json")) if src_pol else {}
+            # Strip secret fields strictly so credentials never leak across customers
+            safe_rules: dict = {}
+            skipped_secrets: list[str] = []
+            for k, r in src_rules.items():
+                spec = SYSTEM_POLICY_OPTIONS_BY_KEY.get(k)
+                if spec and spec.get("secret"):
+                    skipped_secrets.append(k)
+                    continue
+                safe_rules[k] = r
+            normalized_rules = normalize_system_policy_rules(safe_rules, allow_keep_secret_sentinel=False)
+
+            existing = _fetch_system_policy_row(cur, target_key)
+            prev_ver = int(existing.get("policy_version") or 0) if existing else 0
+            new_ver = prev_ver + 1
+            rules_json = canonical_system_policy_rules_json(normalized_rules)
+            pol_sha = compute_system_policy_sha256(normalized_rules)
+            note_clean = (req.note or "").strip()[:300] or f"Copied from {source_key}"
+
+            if existing is None:
+                cur.execute(
+                    """
+                    INSERT INTO license_system_policies (
+                        license_key, policy_version, schema_version, rules_json, policy_sha256,
+                        note, updated_at, updated_by
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (target_key, new_ver, SYSTEM_POLICY_SCHEMA_VERSION, rules_json, pol_sha, note_clean, now, actor),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE license_system_policies
+                    SET policy_version = %s,
+                        schema_version = %s,
+                        rules_json = %s,
+                        policy_sha256 = %s,
+                        note = %s,
+                        updated_at = %s,
+                        updated_by = %s
+                    WHERE license_key = %s
+                    """,
+                    (new_ver, SYSTEM_POLICY_SCHEMA_VERSION, rules_json, pol_sha, note_clean, now, actor, target_key),
+                )
+            _record_license_audit(
+                cur,
+                license_key=target_key,
+                action="system_policy_copied",
+                actor=actor,
+                note=(
+                    f"Copied policy from {source_key} (v{prev_ver}->v{new_ver}, rules={len(normalized_rules)}"
+                    + (f", skipped_secrets={skipped_secrets}" if skipped_secrets else "")
+                    + ")"
+                ),
+            )
+
+    return {
+        "ok": True,
+        "license_key": target_key,
+        "source_license_key": source_key,
+        "policy_version": new_ver,
+        "policy_sha256": pol_sha,
+        "rules": redact_system_policy_rules_for_admin(normalized_rules),
+        "counts": summarize_system_policy_counts(normalized_rules),
+        "skipped_secrets": skipped_secrets,
+        "updated_at": now.isoformat(),
+        "updated_by": actor,
+    }
 
 
 @app.get("/", include_in_schema=False)

@@ -1584,6 +1584,160 @@
       justify-content: space-between;
       gap: 8px;
     }
+
+    /* ==================== ENGINE CONTROL (REMOTE SYSTEM POLICY) ==================== */
+    .ec-layout {
+      display: grid;
+      grid-template-columns: 310px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    @media (max-width: 980px) {
+      .ec-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .ec-pane {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .ec-pane-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--surface-subtle);
+    }
+
+    .ec-license-list {
+      max-height: 760px;
+      overflow-y: auto;
+    }
+
+    .ec-lic-item {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+
+    .ec-lic-item:hover {
+      background: var(--surface-subtle);
+    }
+
+    .ec-lic-item.active {
+      background: rgba(234, 88, 12, 0.09);
+      border-left: 3px solid var(--primary);
+      padding-left: 11px;
+    }
+
+    .ec-editor-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .ec-section-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .ec-section-head {
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .ec-opt-row {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: minmax(210px, 1.35fr) minmax(130px, 0.75fr) minmax(150px, 0.85fr) minmax(170px, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+
+    .ec-opt-row:last-child {
+      border-bottom: none;
+    }
+
+    .ec-opt-row.is-enforced {
+      background: rgba(234, 88, 12, 0.05);
+    }
+
+    .ec-opt-row.is-locked {
+      background: rgba(14, 116, 144, 0.05);
+    }
+
+    @media (max-width: 1120px) {
+      .ec-opt-row {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .ec-live-pill {
+      display: inline-block;
+      font-size: 0.76rem;
+      padding: 3px 7px;
+      border-radius: 4px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
+    .ec-allowed-box {
+      grid-column: 1 / -1;
+      padding: 6px 8px;
+      border: 1px dashed var(--border);
+      border-radius: 4px;
+      background: var(--surface-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      align-items: center;
+      font-size: 0.76rem;
+    }
+
+    .ec-allowed-box label {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin: 0;
+      cursor: pointer;
+      font-weight: 500;
+    }
+
+    .ec-sticky-bar {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
   </style>
 </head>
 
@@ -1629,6 +1783,9 @@
       </button>
       <button type="button" id="tab-client-rbac-btn" class="tab-btn hidden" role="tab" aria-selected="false" data-tab="client-rbac">
         Client Accounts (RBAC) <span id="client-rbac-count" class="count-pill">0</span>
+      </button>
+      <button type="button" id="tab-engine-control-btn" class="tab-btn hidden" role="tab" aria-selected="false" data-tab="engine-control">
+        Engine Control <span id="engine-control-count" class="count-pill">0</span>
       </button>
       <button type="button" id="tab-account-btn" class="tab-btn hidden" role="tab" aria-selected="false" data-tab="account">
         Manage Admin Account
@@ -1954,7 +2111,117 @@
       </div>
     </section>
 
-    <!-- TAB 8: MANAGE ADMIN ACCOUNT (SYSTEM OWNER ONLY) -->
+    <!-- TAB 8: SYSTEM / ENGINE REMOTE CONTROL (SYSTEM OWNER ONLY) -->
+    <section id="panel-engine-control" class="panel" role="tabpanel">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-head" style="margin-bottom:6px;">
+          <div>
+            <div class="card-eyebrow">SystemOwner // Centralized Remote Policy Enforcement</div>
+            <h2 class="card-title">System / Engine Remote Control</h2>
+            <p class="card-subtitle">
+              View live customer settings, push recommended configurations, restrict selectable choices, or lock and enforce any System / Engine option per individual license.
+              Every published policy is versioned, isolated to that single license, and signed with Ed25519 so offline installations verify and enforce it safely.
+            </p>
+          </div>
+          <span class="badge badge-owner">System Owner</span>
+        </div>
+      </div>
+
+      <div class="ec-layout">
+        <!-- Left pane: Individual License selector -->
+        <div class="ec-pane">
+          <div class="ec-pane-head">
+            <div>
+              <strong style="font-size:0.9rem;">Customer Licenses</strong>
+              <div id="ec-list-meta" style="font-size:0.74rem; color:var(--text-muted);">Select an individual license</div>
+            </div>
+            <button type="button" id="ec-refresh-list-btn" class="btn btn-sm">Refresh</button>
+          </div>
+          <div style="padding:10px 12px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px;">
+            <input id="ec-license-search" class="search-input" style="max-width:100%;" type="search"
+              placeholder="Search license key, label, device..." aria-label="Search licenses for engine control" />
+            <div class="filter-pills" style="margin:0;">
+              <button type="button" class="pill-btn active" data-ec-list-filter="all">All</button>
+              <button type="button" class="pill-btn" data-ec-list-filter="managed">Managed</button>
+              <button type="button" class="pill-btn" data-ec-list-filter="pending">Pending</button>
+              <button type="button" class="pill-btn" data-ec-list-filter="synced">Synced</button>
+            </div>
+          </div>
+          <div id="ec-license-list" class="ec-license-list">
+            <div class="empty-state" style="border:none;">Loading licenses...</div>
+          </div>
+        </div>
+
+        <!-- Right pane: Selected license policy editor -->
+        <div class="ec-pane" id="ec-editor-pane">
+          <div id="ec-editor-empty" class="empty-state" style="border:none; padding:48px 20px;">
+            Select a customer license on the left (or click <strong>Engine Control</strong> in the Licenses tab) to inspect and manage its System / Engine configuration.
+          </div>
+
+          <div id="ec-editor-active" class="hidden">
+            <div class="ec-sticky-bar">
+              <div style="min-width:0; flex:1 1 280px;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                  <strong id="ec-sel-title" style="font-size:0.98rem;">—</strong>
+                  <span id="ec-sel-key" class="mono" style="font-size:0.8rem; color:var(--text-muted);"></span>
+                  <span id="ec-sel-sync-badge" class="badge badge-pending">—</span>
+                  <span id="ec-sel-dirty-badge" class="badge badge-expired hidden">Unsaved Changes</span>
+                </div>
+                <div id="ec-sel-meta" style="font-size:0.76rem; color:var(--text-muted); margin-top:3px;">—</div>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+                <button type="button" id="ec-reload-btn" class="btn btn-sm">Reload</button>
+                <button type="button" id="ec-reset-policy-btn" class="btn btn-danger-outline btn-sm">Reset to Customer-Managed</button>
+                <button type="button" id="ec-save-policy-btn" class="btn btn-primary btn-sm">Save &amp; Publish Policy</button>
+              </div>
+            </div>
+
+            <div class="ec-editor-body">
+              <div id="ec-sync-error-banner" class="hidden" style="padding:9px 12px; border:1px solid #dc2626; background:rgba(220,38,38,0.08); border-radius:var(--radius-sm); font-size:0.8rem; color:#b91c1c;"></div>
+
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; padding:10px 12px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:var(--radius-sm);">
+                <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex:1 1 320px;">
+                  <input id="ec-option-search" class="search-input" style="max-width:260px;" type="search"
+                    placeholder="Filter options (e.g. night, ufrt, telegram, export)..." aria-label="Filter System/Engine options" />
+                  <div class="filter-pills" style="margin:0;">
+                    <button type="button" class="pill-btn active" data-ec-opt-filter="all">All Options</button>
+                    <button type="button" class="pill-btn" data-ec-opt-filter="active">Active Rules</button>
+                    <button type="button" class="pill-btn" data-ec-opt-filter="enforced_locked">Enforced / Locked</button>
+                    <button type="button" class="pill-btn" data-ec-opt-filter="gates">Action Gates</button>
+                  </div>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                  <select id="ec-copy-source-select" aria-label="Copy policy from another license" style="font-size:0.78rem; padding:5px 8px; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);">
+                    <option value="">Copy policy from another license...</option>
+                  </select>
+                  <button type="button" id="ec-copy-from-btn" class="btn btn-sm">Copy Rules</button>
+                </div>
+              </div>
+
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                <label for="ec-policy-note" style="font-size:0.78rem; font-weight:600; color:var(--text-soft); white-space:nowrap;">Change Note (Audit):</label>
+                <input id="ec-policy-note" type="text" maxlength="300" placeholder="Optional reason for this customer's policy update (recorded in audit log)..."
+                  style="flex:1 1 280px; padding:6px 10px; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text); font-size:0.82rem;" />
+                <span id="ec-summary-counts" style="font-size:0.77rem; color:var(--text-muted); white-space:nowrap;"></span>
+              </div>
+
+              <div id="ec-sections-container" style="display:flex; flex-direction:column; gap:12px;"></div>
+
+              <div class="ec-section-card">
+                <div class="ec-section-head">
+                  <strong style="font-size:0.85rem;">Policy Audit History (This License)</strong>
+                </div>
+                <div id="ec-audit-list" style="padding:10px 12px; font-size:0.8rem; color:var(--text-soft);">
+                  No policy changes recorded yet for this license.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 9: MANAGE ADMIN ACCOUNT (SYSTEM OWNER ONLY) -->
     <section id="panel-account" class="panel" role="tabpanel">
       <div class="account-layout">
         <div class="card">
@@ -2388,7 +2655,7 @@
       }
 
       function setActiveTab(tabName) {
-        if ((tabName === "account" || tabName === "announcements" || tabName === "plans" || tabName === "client-rbac") && !(state.session && state.session.is_owner)) {
+        if ((tabName === "account" || tabName === "announcements" || tabName === "plans" || tabName === "client-rbac" || tabName === "engine-control") && !(state.session && state.session.is_owner)) {
           return;
         }
         state.activeTab = tabName;
@@ -2409,6 +2676,8 @@
           loadAdminBranding().catch(function () { });
         } else if (tabName === "client-rbac") {
           loadDeviceRbacAccounts().catch(function () { });
+        } else if (tabName === "engine-control") {
+          loadEngineControlList().catch(function () { });
         } else if (tabName === "inbox") {
           loadInbox().catch(function () { });
         }
@@ -2556,7 +2825,8 @@
               '<button type="button" class="btn btn-sm" data-lic-action="unbind-device" data-device-id="' + escapeHtml(lic.device_id) + '" title="Clear bound PC fingerprint so this license can be transferred to a replacement computer">Unbind Device</button>'
               : '') +
             ((state.session && state.session.is_owner)
-              ? '<button type="button" class="btn btn-handover btn-sm" data-lic-action="reset-plan" title="Discard elapsed time and start a fresh period from today (handover only)">&#8634; Reset Plan (Handover)</button>'
+              ? '<button type="button" class="btn btn-primary btn-sm" data-lic-action="engine-control" title="View, modify, restrict, and enforce System / Engine settings for this individual license">Engine Control</button>' +
+              '<button type="button" class="btn btn-handover btn-sm" data-lic-action="reset-plan" title="Discard elapsed time and start a fresh period from today (handover only)">&#8634; Reset Plan (Handover)</button>'
               : '') +
             '<button type="button" class="btn btn-danger-outline btn-sm" data-lic-action="delete-license" title="Hard-delete this license row (optional separate trial-clear step follows)">Delete License</button>' +
             '</div>' +
@@ -3009,6 +3279,9 @@
             message_retargeted: { cls: "badge-owner", txt: "MSG RETARGETED" },
             message_cancelled: { cls: "badge-revoked", txt: "MSG CANCELLED" },
             setting_updated: { cls: "badge-owner", txt: "SETTING UPDATED" },
+            system_policy_updated: { cls: "badge-owner", txt: "ENGINE POLICY UPDATED" },
+            system_policy_reset: { cls: "badge-expired", txt: "ENGINE POLICY RESET" },
+            system_policy_copied: { cls: "badge-owner", txt: "ENGINE POLICY COPIED" },
             plan_created: { cls: "badge-owner", txt: "PLAN CREATED" },
             plan_updated: { cls: "badge-owner", txt: "PLAN UPDATED" },
             unbind_device: { cls: "badge-expired", txt: "DEVICE UNBOUND" },
@@ -3650,7 +3923,7 @@
           "Signed in as " + (session.username || "admin") +
           (session.expires_at ? " · Session expires " + formatDate(session.expires_at) : "");
 
-        ["tab-account-btn", "tab-announcements-btn", "tab-plans-btn", "tab-client-rbac-btn", "device-trials-card"].forEach(function (id) {
+        ["tab-account-btn", "tab-announcements-btn", "tab-plans-btn", "tab-client-rbac-btn", "tab-engine-control-btn", "device-trials-card"].forEach(function (id) {
           const el = document.getElementById(id);
           if (el) el.classList.toggle("hidden", !isOwner);
         });
@@ -3662,7 +3935,7 @@
 
         const jobs = [loadPending(), loadLicenses(), loadInbox(), loadHistory(), loadAuditLog(), loadSummary()];
         if (session.is_owner) {
-          jobs.push(loadAccountData(), loadBroadcasts(), loadAdminPlans(), loadCredentialProvisions(), loadDeviceRbacAccounts(), loadDeviceTrials());
+          jobs.push(loadAccountData(), loadBroadcasts(), loadAdminPlans(), loadCredentialProvisions(), loadDeviceRbacAccounts(), loadDeviceTrials(), loadEngineControlList());
         }
         await Promise.all(jobs);
       }
@@ -4494,6 +4767,12 @@
             if (err.message !== "Session expired") showToast(err.message, "error");
           });
           return;
+        } else if (action === "engine-control") {
+          setActiveTab("engine-control");
+          openEngineControlLicense(licenseKey).catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+          return;
         } else if (action === "edit-label") {
           const licObj = state.licenses.find(function (l) { return l.license_key === licenseKey; });
           openEditLabelModal(licenseKey, licObj ? licObj.label : "");
@@ -5101,6 +5380,686 @@
           closeNewMessageModal();
         }
       });
+
+      /* =====================================================================
+         ENGINE CONTROL — CENTRALIZED PER-LICENSE SYSTEM / ENGINE POLICIES
+         ===================================================================== */
+      const ecState = {
+        catalog: null,
+        list: [],
+        listFilter: "all",
+        optionFilter: "all",
+        selectedKey: null,
+        detail: null,
+        draftRules: {},
+        dirty: false,
+      };
+
+      function ecSetDirty(flag) {
+        ecState.dirty = Boolean(flag);
+        const b = document.getElementById("ec-sel-dirty-badge");
+        if (b) b.classList.toggle("hidden", !ecState.dirty);
+        ecUpdateSummaryCounts();
+      }
+
+      function ecUpdateSummaryCounts() {
+        const el = document.getElementById("ec-summary-counts");
+        if (!el) return;
+        let enforced = 0, locked = 0, rec = 0, restricted = 0;
+        Object.keys(ecState.draftRules || {}).forEach(function (k) {
+          const r = ecState.draftRules[k];
+          if (!r) return;
+          if (r.mode === "enforced") enforced += 1;
+          else if (r.mode === "locked") locked += 1;
+          else if (r.mode === "recommended") rec += 1;
+          if (Array.isArray(r.allowed_values) && r.allowed_values.length) restricted += 1;
+        });
+        el.textContent = "Draft: " + enforced + " enforced · " + locked + " locked · " + rec + " pushed · " + restricted + " restricted";
+      }
+
+      async function ecEnsureCatalog() {
+        if (ecState.catalog) return ecState.catalog;
+        ecState.catalog = await apiFetch("/api/v1/admin/system-policy/catalog");
+        return ecState.catalog;
+      }
+
+      function ecSyncBadgeHtml(syncStatus, polVer, appVer) {
+        if (syncStatus === "synced") {
+          return '<span class="badge badge-active">Synced v' + escapeHtml(polVer) + '</span>';
+        }
+        if (syncStatus === "pending") {
+          const appTxt = (appVer !== null && appVer !== undefined) ? " (client v" + escapeHtml(appVer) + ")" : " (not synced yet)";
+          return '<span class="badge badge-pending">Pending v' + escapeHtml(polVer) + appTxt + '</span>';
+        }
+        if (syncStatus === "customer_managed") {
+          return '<span class="badge badge-admin">Customer-Managed</span>';
+        }
+        return '<span class="badge badge-admin">Unconfigured</span>';
+      }
+
+      function renderEngineControlList() {
+        const root = document.getElementById("ec-license-list");
+        const pill = document.getElementById("engine-control-count");
+        const meta = document.getElementById("ec-list-meta");
+        if (!root) return;
+
+        const items = ecState.list || [];
+        const managedCount = items.filter(function (it) { return (it.counts && it.counts.total_rules > 0); }).length;
+        if (pill) pill.textContent = String(managedCount);
+        if (meta) meta.textContent = items.length + " licenses · " + managedCount + " managed";
+
+        const q = ((document.getElementById("ec-license-search") || {}).value || "").trim().toLowerCase();
+        const filtered = items.filter(function (it) {
+          if (ecState.listFilter === "managed" && !(it.counts && it.counts.total_rules > 0)) return false;
+          if (ecState.listFilter === "pending" && it.sync_status !== "pending") return false;
+          if (ecState.listFilter === "synced" && it.sync_status !== "synced") return false;
+          if (!q) return true;
+          return (
+            (it.license_key || "").toLowerCase().includes(q) ||
+            (it.label || "").toLowerCase().includes(q) ||
+            (it.device_id || "").toLowerCase().includes(q) ||
+            (it.note || "").toLowerCase().includes(q)
+          );
+        });
+
+        if (!filtered.length) {
+          root.innerHTML = '<div class="empty-state" style="border:none;">No matching licenses.</div>';
+          return;
+        }
+
+        root.innerHTML = filtered.map(function (it) {
+          const active = it.license_key === ecState.selectedKey ? " active" : "";
+          const c = it.counts || {};
+          const rulesMeta = (c.total_rules || 0) > 0
+            ? (c.enforced || 0) + " enforced · " + (c.locked || 0) + " locked" + (c.recommended ? " · " + c.recommended + " pushed" : "")
+            : "All customer-managed";
+          const onlineDot = it.running_status === "online"
+            ? '<span style="color:#16a34a; font-weight:700;">● Online</span>'
+            : (it.running_status === "offline"
+              ? '<span style="color:#d97706;">○ Offline</span>'
+              : '<span style="color:var(--text-muted);">○ Never connected</span>');
+          return (
+            '<div class="ec-lic-item' + active + '" data-ec-license="' + escapeHtml(it.license_key) + '">' +
+            '<div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">' +
+            '<strong style="font-size:0.86rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(it.label || it.license_key) + '</strong>' +
+            ecSyncBadgeHtml(it.sync_status, it.policy_version, it.applied_version) +
+            '</div>' +
+            '<div class="mono" style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">' + escapeHtml(it.license_key) + '</div>' +
+            '<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; margin-top:5px; font-size:0.73rem; color:var(--text-soft);">' +
+            '<span>' + onlineDot + (it.app_version ? ' · v' + escapeHtml(it.app_version) : '') + '</span>' +
+            '<span>' + escapeHtml(rulesMeta) + '</span>' +
+            '</div>' +
+            '</div>'
+          );
+        }).join("");
+
+        // Populate Copy-From dropdown excluding currently selected license
+        const copySel = document.getElementById("ec-copy-source-select");
+        if (copySel) {
+          const opts = ['<option value="">Copy policy from another license...</option>'];
+          items.forEach(function (it) {
+            if (it.license_key === ecState.selectedKey) return;
+            const c = it.counts || {};
+            const lbl = (it.label ? it.label + " — " : "") + it.license_key + " (v" + (it.policy_version || 0) + ", " + (c.total_rules || 0) + " rules)";
+            opts.push('<option value="' + escapeHtml(it.license_key) + '">' + escapeHtml(lbl) + '</option>');
+          });
+          copySel.innerHTML = opts.join("");
+        }
+      }
+
+      async function loadEngineControlList() {
+        if (!(state.session && state.session.is_owner)) return;
+        await ecEnsureCatalog();
+        const data = await apiFetch("/api/v1/admin/system-policies");
+        ecState.list = data.items || [];
+        renderEngineControlList();
+      }
+
+      function ecFormatLiveValue(opt, reportedState) {
+        if (!reportedState || !(opt.key in reportedState)) {
+          return '<span style="color:var(--text-muted);">Not reported yet</span>';
+        }
+        const v = reportedState[opt.key];
+        if (opt.type === "bool") {
+          return v ? '<strong style="color:#16a34a;">Enabled</strong>' : '<strong style="color:#dc2626;">Disabled</strong>';
+        }
+        if (v === "" || v === null || v === undefined) {
+          return '<span style="color:var(--text-muted);">(default / empty)</span>';
+        }
+        return '<span class="mono">' + escapeHtml(String(v)) + (opt.unit ? " " + escapeHtml(opt.unit) : "") + '</span>';
+      }
+
+      function ecDefaultTargetValue(opt, reportedState) {
+        if (opt.secret) return "";
+        if (reportedState && opt.key in reportedState && reportedState[opt.key] !== null && reportedState[opt.key] !== undefined) {
+          return reportedState[opt.key];
+        }
+        return opt.default;
+      }
+
+      function ecBuildValueInputHtml(opt, rule, reportedState) {
+        const mode = (rule && rule.mode) || "customer_managed";
+        const editable = (mode === "recommended" || mode === "enforced");
+        const dis = editable ? "" : " disabled";
+        const val = (rule && rule.value !== undefined) ? rule.value : ecDefaultTargetValue(opt, reportedState);
+
+        if (opt.type === "bool") {
+          const chk = val ? " checked" : "";
+          return (
+            '<label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; margin:0; cursor:' + (editable ? "pointer" : "not-allowed") + ';">' +
+            '<input type="checkbox" data-ec-val="' + escapeHtml(opt.key) + '"' + chk + dis + ' />' +
+            '<span>' + (val ? "Enabled" : "Disabled") + '</span>' +
+            '</label>'
+          );
+        }
+        if (opt.type === "enum" || opt.type === "enum_int") {
+          const choices = opt.choices || [];
+          const optionsHtml = choices.map(function (c) {
+            const sel = String(c) === String(val) ? " selected" : "";
+            return '<option value="' + escapeHtml(String(c)) + '"' + sel + '>' + escapeHtml(String(c)) + (opt.unit ? " " + escapeHtml(opt.unit) : "") + '</option>';
+          }).join("");
+          return '<select data-ec-val="' + escapeHtml(opt.key) + '"' + dis + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);">' + optionsHtml + '</select>';
+        }
+        if (opt.type === "int" || opt.type === "float") {
+          const attrs = [];
+          if (opt.min !== null && opt.min !== undefined) attrs.push('min="' + escapeHtml(opt.min) + '"');
+          if (opt.max !== null && opt.max !== undefined) attrs.push('max="' + escapeHtml(opt.max) + '"');
+          if (opt.step !== null && opt.step !== undefined) attrs.push('step="' + escapeHtml(opt.step) + '"');
+          return (
+            '<div style="display:flex; align-items:center; gap:5px;">' +
+            '<input type="number" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(val === null || val === undefined ? "" : String(val)) + '" ' + attrs.join(" ") + dis +
+            ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />' +
+            (opt.unit ? '<span style="font-size:0.75rem; color:var(--text-muted); white-space:nowrap;">' + escapeHtml(opt.unit) + '</span>' : '') +
+            '</div>'
+          );
+        }
+        if (opt.type === "hhmm") {
+          return '<input type="time" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(val || opt.default || "00:00")) + '"' + dis + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />';
+        }
+        if (opt.type === "secret") {
+          const hasStored = Boolean(rule && (rule.has_value || (rule.value && rule.value === ecState.catalog.keep_secret_sentinel)));
+          const maskedHint = (rule && rule.masked_value) ? rule.masked_value : (hasStored ? "Configured on server" : "No server token pushed");
+          const ph = hasStored ? "Leave blank to keep stored policy secret" : "Enter replacement token (write-only)...";
+          const displayVal = (val && val !== ecState.catalog.keep_secret_sentinel) ? val : "";
+          return (
+            '<div>' +
+            '<input type="password" autocomplete="new-password" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(displayVal) + '" placeholder="' + escapeHtml(ph) + '"' + dis +
+            ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />' +
+            '<div style="font-size:0.71rem; color:var(--text-muted); margin-top:2px;">' + escapeHtml(maskedHint) + '</div>' +
+            '</div>'
+          );
+        }
+        return '<input type="text" data-ec-val="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(val === null || val === undefined ? "" : val)) + '"' + dis + ' style="width:100%; padding:5px 7px; font-size:0.8rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);" />';
+      }
+
+      function renderEngineControlEditor() {
+        const emptyEl = document.getElementById("ec-editor-empty");
+        const activeEl = document.getElementById("ec-editor-active");
+        const sectionsRoot = document.getElementById("ec-sections-container");
+        if (!emptyEl || !activeEl || !sectionsRoot) return;
+
+        if (!ecState.detail || !ecState.catalog) {
+          emptyEl.classList.remove("hidden");
+          activeEl.classList.add("hidden");
+          return;
+        }
+        emptyEl.classList.add("hidden");
+        activeEl.classList.remove("hidden");
+
+        const lic = ecState.detail.license || {};
+        const pol = ecState.detail.policy || {};
+        const reportedState = pol.reported_state || {};
+
+        document.getElementById("ec-sel-title").textContent = lic.label || lic.license_key;
+        document.getElementById("ec-sel-key").textContent = lic.license_key;
+        const badgeWrap = document.getElementById("ec-sel-sync-badge");
+        badgeWrap.outerHTML = '<span id="ec-sel-sync-badge">' + ecSyncBadgeHtml(pol.sync_status, pol.policy_version, pol.applied_version) + '</span>';
+
+        const metaBits = [
+          "Device: " + (lic.device_id || "Unbound"),
+          "Status: " + (lic.running_label || "Unknown"),
+          "Policy v" + (pol.policy_version || 0),
+          "Client Applied: " + (pol.applied_version !== null && pol.applied_version !== undefined ? "v" + pol.applied_version : "Not yet"),
+          "App: " + (lic.app_version || "—"),
+          "Last Reported: " + formatDate(pol.reported_at),
+        ];
+        document.getElementById("ec-sel-meta").textContent = metaBits.join(" · ");
+
+        const errBanner = document.getElementById("ec-sync-error-banner");
+        if (pol.last_sync_error) {
+          errBanner.textContent = "Last client sync error: " + pol.last_sync_error;
+          errBanner.classList.remove("hidden");
+        } else {
+          errBanner.classList.add("hidden");
+        }
+
+        const q = ((document.getElementById("ec-option-search") || {}).value || "").trim().toLowerCase();
+        const optFilter = ecState.optionFilter;
+        const optionsBySection = {};
+        (ecState.catalog.options || []).forEach(function (opt) {
+          if (!optionsBySection[opt.section]) optionsBySection[opt.section] = [];
+          optionsBySection[opt.section].push(opt);
+        });
+
+        const secHtml = (ecState.catalog.sections || []).map(function (sec) {
+          const allSecOpts = optionsBySection[sec.key] || [];
+          const visibleOpts = allSecOpts.filter(function (opt) {
+            const rule = ecState.draftRules[opt.key];
+            const mode = (rule && rule.mode) || "customer_managed";
+            const hasAllowed = Boolean(rule && Array.isArray(rule.allowed_values) && rule.allowed_values.length);
+            if (optFilter === "active" && mode === "customer_managed" && !hasAllowed) return false;
+            if (optFilter === "enforced_locked" && mode !== "enforced" && mode !== "locked") return false;
+            if (optFilter === "gates" && !opt.action_gate) return false;
+            if (!q) return true;
+            return (
+              opt.label.toLowerCase().includes(q) ||
+              opt.key.toLowerCase().includes(q) ||
+              (opt.description || "").toLowerCase().includes(q) ||
+              sec.title.toLowerCase().includes(q)
+            );
+          });
+          if (!visibleOpts.length) return "";
+
+          const activeCnt = allSecOpts.filter(function (opt) {
+            const r = ecState.draftRules[opt.key];
+            return r && (r.mode !== "customer_managed" || (r.allowed_values && r.allowed_values.length));
+          }).length;
+
+          const rowsHtml = visibleOpts.map(function (opt) {
+            const rule = ecState.draftRules[opt.key] || { mode: "customer_managed" };
+            const mode = rule.mode || "customer_managed";
+            const rowCls = mode === "enforced" ? " is-enforced" : (mode === "locked" ? " is-locked" : "");
+            const rangeHint = (opt.min !== null && opt.min !== undefined && opt.max !== null && opt.max !== undefined)
+              ? "Range: " + opt.min + "–" + opt.max + (opt.unit ? " " + opt.unit : "")
+              : (opt.type === "hhmm" ? "Format: 24h HH:MM (IST)" : "");
+
+            let allowedHtml = "";
+            if (opt.supports_allowed_values && Array.isArray(opt.choices)) {
+              const restrictedList = Array.isArray(rule.allowed_values) && rule.allowed_values.length ? rule.allowed_values.map(String) : null;
+              const boxes = opt.choices.map(function (ch) {
+                const checked = restrictedList === null || restrictedList.includes(String(ch)) ? " checked" : "";
+                return (
+                  '<label>' +
+                  '<input type="checkbox" data-ec-allowed-key="' + escapeHtml(opt.key) + '" value="' + escapeHtml(String(ch)) + '"' + checked + ' />' +
+                  '<span>' + escapeHtml(String(ch)) + '</span>' +
+                  '</label>'
+                );
+              }).join("");
+              allowedHtml =
+                '<div class="ec-allowed-box">' +
+                '<strong style="color:var(--text-soft);">Allowed Choices' + (restrictedList ? ' (Restricted)' : ' (All)') + ':</strong> ' +
+                boxes +
+                '</div>';
+            }
+
+            return (
+              '<div class="ec-opt-row' + rowCls + '" data-ec-opt-row="' + escapeHtml(opt.key) + '">' +
+              '<div>' +
+              '<div style="font-weight:600; font-size:0.83rem; color:var(--text);">' + escapeHtml(opt.label) +
+              (opt.action_gate ? ' <span class="badge badge-expired" style="font-size:0.65rem;">GATE</span>' : '') +
+              (opt.secret ? ' <span class="badge badge-revoked" style="font-size:0.65rem;">SECRET</span>' : '') +
+              '</div>' +
+              '<div class="mono" style="font-size:0.7rem; color:var(--text-muted);">' + escapeHtml(opt.key) + (rangeHint ? ' · ' + escapeHtml(rangeHint) : '') + '</div>' +
+              '<div style="font-size:0.75rem; color:var(--text-soft); margin-top:2px;">' + escapeHtml(opt.description || "") + '</div>' +
+              '</div>' +
+              '<div>' +
+              '<div style="font-size:0.69rem; text-transform:uppercase; color:var(--text-muted); margin-bottom:2px;">Customer Live</div>' +
+              '<div class="ec-live-pill">' + ecFormatLiveValue(opt, reportedState) + '</div>' +
+              '</div>' +
+              '<div>' +
+              '<div style="font-size:0.69rem; text-transform:uppercase; color:var(--text-muted); margin-bottom:2px;">Policy Mode</div>' +
+              '<select data-ec-mode="' + escapeHtml(opt.key) + '" style="width:100%; padding:5px 7px; font-size:0.79rem; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text);">' +
+              '<option value="customer_managed"' + (mode === "customer_managed" ? " selected" : "") + '>Customer Managed</option>' +
+              '<option value="recommended"' + (mode === "recommended" ? " selected" : "") + '>Recommended (Push)</option>' +
+              '<option value="enforced"' + (mode === "enforced" ? " selected" : "") + '>Enforced (Force &amp; Lock)</option>' +
+              '<option value="locked"' + (mode === "locked" ? " selected" : "") + '>Locked (Freeze Local)</option>' +
+              '</select>' +
+              '</div>' +
+              '<div>' +
+              '<div style="font-size:0.69rem; text-transform:uppercase; color:var(--text-muted); margin-bottom:2px;">Target Value</div>' +
+              ecBuildValueInputHtml(opt, rule, reportedState) +
+              '</div>' +
+              allowedHtml +
+              '</div>'
+            );
+          }).join("");
+
+          return (
+            '<div class="ec-section-card" data-ec-section="' + escapeHtml(sec.key) + '">' +
+            '<div class="ec-section-head">' +
+            '<div>' +
+            '<strong style="font-size:0.88rem;">' + escapeHtml(sec.title) + '</strong> ' +
+            '<span class="count-pill">' + activeCnt + '/' + allSecOpts.length + '</span>' +
+            '<div style="font-size:0.75rem; color:var(--text-muted);">' + escapeHtml(sec.description || "") + '</div>' +
+            '</div>' +
+            '<div style="display:flex; flex-wrap:wrap; gap:5px;">' +
+            '<button type="button" class="btn btn-sm" data-ec-sec-action="enforce" data-ec-sec-key="' + escapeHtml(sec.key) + '">Enforce Section</button>' +
+            '<button type="button" class="btn btn-sm" data-ec-sec-action="lock" data-ec-sec-key="' + escapeHtml(sec.key) + '">Lock Section</button>' +
+            '<button type="button" class="btn btn-sm" data-ec-sec-action="release" data-ec-sec-key="' + escapeHtml(sec.key) + '">Release Section</button>' +
+            '</div>' +
+            '</div>' +
+            rowsHtml +
+            '</div>'
+          );
+        }).filter(Boolean).join("");
+
+        sectionsRoot.innerHTML = secHtml || '<div class="empty-state">No System / Engine options match the active filter.</div>';
+
+        const auditList = document.getElementById("ec-audit-list");
+        const audits = ecState.detail.audit_history || [];
+        if (auditList) {
+          if (!audits.length) {
+            auditList.innerHTML = '<span style="color:var(--text-muted);">No policy changes recorded yet for this license.</span>';
+          } else {
+            auditList.innerHTML = audits.map(function (a) {
+              return (
+                '<div style="padding:5px 0; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; gap:10px;">' +
+                '<div><strong>' + escapeHtml(a.action || "") + '</strong> by <span class="mono">' + escapeHtml(a.actor || "") + '</span> — ' + escapeHtml(a.note || "") + '</div>' +
+                '<span style="color:var(--text-muted); white-space:nowrap;">' + escapeHtml(formatDate(a.created_at)) + '</span>' +
+                '</div>'
+              );
+            }).join("");
+          }
+        }
+        ecUpdateSummaryCounts();
+      }
+
+      async function openEngineControlLicense(licenseKey) {
+        await ecEnsureCatalog();
+        ecState.selectedKey = licenseKey;
+        const data = await apiFetch("/api/v1/admin/system-policies/" + encodeURIComponent(licenseKey));
+        ecState.detail = data;
+        ecState.draftRules = JSON.parse(JSON.stringify((data.policy && data.policy.rules) || {}));
+        const noteEl = document.getElementById("ec-policy-note");
+        if (noteEl) noteEl.value = (data.policy && data.policy.note) || "";
+        ecSetDirty(false);
+        renderEngineControlList();
+        renderEngineControlEditor();
+      }
+
+      function ecGetOptionSpec(key) {
+        return ((ecState.catalog && ecState.catalog.options) || []).find(function (o) { return o.key === key; }) || null;
+      }
+
+      function ecReadTypedInputValue(opt, el) {
+        if (!opt || !el) return null;
+        if (opt.type === "bool") return Boolean(el.checked);
+        if (opt.type === "int" || opt.type === "enum_int") {
+          const n = parseInt(el.value, 10);
+          return Number.isNaN(n) ? opt.default : n;
+        }
+        if (opt.type === "float") {
+          const f = parseFloat(el.value);
+          return Number.isNaN(f) ? opt.default : f;
+        }
+        if (opt.type === "secret") {
+          const raw = (el.value || "").trim();
+          const prev = ecState.draftRules[opt.key];
+          if (!raw && prev && (prev.has_value || prev.value === ecState.catalog.keep_secret_sentinel)) {
+            return ecState.catalog.keep_secret_sentinel;
+          }
+          return raw;
+        }
+        return (el.value || "").trim();
+      }
+
+      // Wire Engine Control listeners
+      const ecRefreshListBtn = document.getElementById("ec-refresh-list-btn");
+      if (ecRefreshListBtn) {
+        ecRefreshListBtn.addEventListener("click", function () {
+          loadEngineControlList().catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+        });
+      }
+      const ecLicSearch = document.getElementById("ec-license-search");
+      if (ecLicSearch) ecLicSearch.addEventListener("input", renderEngineControlList);
+      document.querySelectorAll("[data-ec-list-filter]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          ecState.listFilter = btn.dataset.ecListFilter;
+          document.querySelectorAll("[data-ec-list-filter]").forEach(function (b) {
+            b.classList.toggle("active", b === btn);
+          });
+          renderEngineControlList();
+        });
+      });
+      const ecLicList = document.getElementById("ec-license-list");
+      if (ecLicList) {
+        ecLicList.addEventListener("click", function (evt) {
+          const item = evt.target.closest("[data-ec-license]");
+          if (!item) return;
+          const key = item.dataset.ecLicense;
+          if (!key) return;
+          if (ecState.dirty && ecState.selectedKey && ecState.selectedKey !== key) {
+            if (!window.confirm("Discard unsaved policy changes for " + ecState.selectedKey + "?")) return;
+          }
+          openEngineControlLicense(key).catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+        });
+      }
+      const ecOptSearch = document.getElementById("ec-option-search");
+      if (ecOptSearch) ecOptSearch.addEventListener("input", renderEngineControlEditor);
+      document.querySelectorAll("[data-ec-opt-filter]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          ecState.optionFilter = btn.dataset.ecOptFilter;
+          document.querySelectorAll("[data-ec-opt-filter]").forEach(function (b) {
+            b.classList.toggle("active", b === btn);
+          });
+          renderEngineControlEditor();
+        });
+      });
+
+      const ecSectionsContainer = document.getElementById("ec-sections-container");
+      if (ecSectionsContainer) {
+        ecSectionsContainer.addEventListener("change", function (evt) {
+          const modeSel = evt.target.closest("select[data-ec-mode]");
+          if (modeSel) {
+            const key = modeSel.dataset.ecMode;
+            const opt = ecGetOptionSpec(key);
+            if (!opt) return;
+            const newMode = modeSel.value;
+            const existing = ecState.draftRules[key] || {};
+            const reported = (ecState.detail && ecState.detail.policy && ecState.detail.policy.reported_state) || {};
+            const nextRule = Object.assign({}, existing, { mode: newMode });
+            if (newMode === "recommended" || newMode === "enforced") {
+              if (nextRule.value === undefined) {
+                nextRule.value = opt.secret && existing.has_value
+                  ? ecState.catalog.keep_secret_sentinel
+                  : ecDefaultTargetValue(opt, reported);
+              }
+            } else {
+              delete nextRule.value;
+            }
+            if (newMode === "customer_managed" && !(Array.isArray(nextRule.allowed_values) && nextRule.allowed_values.length)) {
+              delete ecState.draftRules[key];
+            } else {
+              ecState.draftRules[key] = nextRule;
+            }
+            ecSetDirty(true);
+            renderEngineControlEditor();
+            return;
+          }
+
+          const valEl = evt.target.closest("[data-ec-val]");
+          if (valEl) {
+            const key = valEl.dataset.ecVal;
+            const opt = ecGetOptionSpec(key);
+            if (!opt) return;
+            const rule = ecState.draftRules[key] || { mode: "enforced" };
+            rule.value = ecReadTypedInputValue(opt, valEl);
+            ecState.draftRules[key] = rule;
+            if (opt.type === "bool" && valEl.nextElementSibling) {
+              valEl.nextElementSibling.textContent = rule.value ? "Enabled" : "Disabled";
+            }
+            ecSetDirty(true);
+            return;
+          }
+
+          const allowBox = evt.target.closest("input[data-ec-allowed-key]");
+          if (allowBox) {
+            const key = allowBox.dataset.ecAllowedKey;
+            const opt = ecGetOptionSpec(key);
+            if (!opt) return;
+            const allBoxes = Array.from(ecSectionsContainer.querySelectorAll('input[data-ec-allowed-key="' + key + '"]'));
+            const selected = allBoxes.filter(function (b) { return b.checked; }).map(function (b) {
+              return opt.type === "enum_int" ? parseInt(b.value, 10) : b.value;
+            });
+            if (!selected.length) {
+              allowBox.checked = true;
+              showToast("At least one choice must remain allowed.", "error");
+              return;
+            }
+            const rule = ecState.draftRules[key] || { mode: "customer_managed" };
+            if (selected.length === (opt.choices || []).length) {
+              delete rule.allowed_values;
+            } else {
+              rule.allowed_values = selected;
+            }
+            if (rule.mode === "customer_managed" && !rule.allowed_values) {
+              delete ecState.draftRules[key];
+            } else {
+              ecState.draftRules[key] = rule;
+            }
+            ecSetDirty(true);
+            renderEngineControlEditor();
+          }
+        });
+
+        ecSectionsContainer.addEventListener("click", function (evt) {
+          const btn = evt.target.closest("button[data-ec-sec-action]");
+          if (!btn) return;
+          const act = btn.dataset.ecSecAction;
+          const secKey = btn.dataset.ecSecKey;
+          const reported = (ecState.detail && ecState.detail.policy && ecState.detail.policy.reported_state) || {};
+          ((ecState.catalog && ecState.catalog.options) || []).forEach(function (opt) {
+            if (opt.section !== secKey) return;
+            if (act === "release") {
+              delete ecState.draftRules[opt.key];
+            } else if (act === "lock") {
+              const prev = ecState.draftRules[opt.key] || {};
+              const r = { mode: "locked" };
+              if (prev.allowed_values) r.allowed_values = prev.allowed_values;
+              ecState.draftRules[opt.key] = r;
+            } else if (act === "enforce") {
+              if (opt.secret) {
+                ecState.draftRules[opt.key] = { mode: "locked" };
+              } else {
+                const prev = ecState.draftRules[opt.key] || {};
+                const val = prev.value !== undefined ? prev.value : ecDefaultTargetValue(opt, reported);
+                const r = { mode: "enforced", value: val };
+                if (prev.allowed_values) r.allowed_values = prev.allowed_values;
+                ecState.draftRules[opt.key] = r;
+              }
+            }
+          });
+          ecSetDirty(true);
+          renderEngineControlEditor();
+        });
+      }
+
+      const ecReloadBtn = document.getElementById("ec-reload-btn");
+      if (ecReloadBtn) {
+        ecReloadBtn.addEventListener("click", function () {
+          if (!ecState.selectedKey) return;
+          openEngineControlLicense(ecState.selectedKey).catch(function (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          });
+        });
+      }
+
+      const ecSaveBtn = document.getElementById("ec-save-policy-btn");
+      if (ecSaveBtn) {
+        ecSaveBtn.addEventListener("click", async function () {
+          if (!ecState.selectedKey || !ecState.detail) return;
+          const expectedVer = (ecState.detail.policy && ecState.detail.policy.policy_version) || 0;
+          const noteVal = ((document.getElementById("ec-policy-note") || {}).value || "").trim();
+          ecSaveBtn.disabled = true;
+          ecSaveBtn.textContent = "Publishing...";
+          try {
+            const payloadRules = {};
+            Object.keys(ecState.draftRules || {}).forEach(function (k) {
+              const r = ecState.draftRules[k];
+              if (!r) return;
+              const out = { mode: r.mode || "customer_managed" };
+              if (out.mode === "recommended" || out.mode === "enforced") {
+                out.value = r.value;
+              }
+              if (Array.isArray(r.allowed_values) && r.allowed_values.length) {
+                out.allowed_values = r.allowed_values;
+              }
+              payloadRules[k] = out;
+            });
+            const res = await apiFetch("/api/v1/admin/system-policies/" + encodeURIComponent(ecState.selectedKey), {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                rules: payloadRules,
+                note: noteVal || null,
+                expected_version: expectedVer,
+              }),
+            });
+            showToast("Published policy v" + res.policy_version + " for " + ecState.selectedKey + ".", "success");
+            await Promise.all([loadEngineControlList(), openEngineControlLicense(ecState.selectedKey), loadAuditLog()]);
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            ecSaveBtn.disabled = false;
+            ecSaveBtn.textContent = "Save & Publish Policy";
+          }
+        });
+      }
+
+      const ecResetBtn = document.getElementById("ec-reset-policy-btn");
+      if (ecResetBtn) {
+        ecResetBtn.addEventListener("click", async function () {
+          if (!ecState.selectedKey) return;
+          if (!window.confirm("Reset all System / Engine remote rules for " + ecState.selectedKey + " back to Customer-Managed? This bumps policy version so the client unlocks local controls on next sync.")) {
+            return;
+          }
+          ecResetBtn.disabled = true;
+          try {
+            const res = await apiFetch("/api/v1/admin/system-policies/" + encodeURIComponent(ecState.selectedKey) + "/reset", {
+              method: "POST",
+            });
+            showToast("Policy reset to Customer-Managed (v" + res.policy_version + ") for " + ecState.selectedKey + ".", "success");
+            await Promise.all([loadEngineControlList(), openEngineControlLicense(ecState.selectedKey), loadAuditLog()]);
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            ecResetBtn.disabled = false;
+          }
+        });
+      }
+
+      const ecCopyBtn = document.getElementById("ec-copy-from-btn");
+      if (ecCopyBtn) {
+        ecCopyBtn.addEventListener("click", async function () {
+          if (!ecState.selectedKey) return;
+          const srcKey = ((document.getElementById("ec-copy-source-select") || {}).value || "").trim();
+          if (!srcKey) {
+            showToast("Select a source license first.", "error");
+            return;
+          }
+          if (!window.confirm("Copy non-secret System / Engine policy rules from " + srcKey + " to " + ecState.selectedKey + "? (Secret tokens are never copied across customers.)")) {
+            return;
+          }
+          ecCopyBtn.disabled = true;
+          try {
+            const res = await apiFetch("/api/v1/admin/system-policies/" + encodeURIComponent(ecState.selectedKey) + "/copy-from", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ source_license_key: srcKey }),
+            });
+            showToast("Copied policy from " + srcKey + " -> v" + res.policy_version + ".", "success");
+            await Promise.all([loadEngineControlList(), openEngineControlLicense(ecState.selectedKey), loadAuditLog()]);
+          } catch (err) {
+            if (err.message !== "Session expired") showToast(err.message, "error");
+          } finally {
+            ecCopyBtn.disabled = false;
+          }
+        });
+      }
 
       loadAllData().catch(function (err) {
         if (err.message !== "Session expired") {
