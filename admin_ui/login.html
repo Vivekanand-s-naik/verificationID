@@ -3,28 +3,69 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sign In — ANPR License Admin</title>
+  <title>Sign In — ANPR License Console</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("anpr_admin_theme");
+        if (t === "dark") {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      } catch (_e) { }
+    })();
+  </script>
   <style>
     :root {
-      --bg: #f6f7f9;
+      --bg: #f8fafc;
       --surface: #ffffff;
-      --surface-subtle: #f9fafb;
-      --text: #111827;
-      --text-soft: #4b5563;
-      --text-muted: #6b7280;
-      --border: #e2e5ea;
-      --border-strong: #d1d5db;
-      --primary: #111827;
-      --primary-hover: #1f2937;
+      --surface-subtle: #f1f5f9;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-ring: rgba(37, 99, 235, 0.22);
+      --primary: #0f172a;
+      --primary-hover: #1e293b;
+      --primary-text: #ffffff;
       --danger-bg: #fef2f2;
       --danger-border: #fecaca;
-      --danger-text: #991b1b;
-      --info-bg: #f9fafb;
-      --info-border: #d1d5db;
-      --info-text: #374151;
-      --radius: 6px;
-      --radius-sm: 4px;
-      --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --danger-text: #b91c1c;
+      --info-bg: #f1f5f9;
+      --info-border: #cbd5e1;
+      --info-text: #334155;
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.04);
+      --radius: 10px;
+      --radius-sm: 6px;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-subtle: #1e293b;
+      --text: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #1f2937;
+      --border-strong: #334155;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --accent-ring: rgba(59, 130, 246, 0.32);
+      --primary: #f8fafc;
+      --primary-hover: #e2e8f0;
+      --primary-text: #0f172a;
+      --danger-bg: rgba(239, 68, 68, 0.12);
+      --danger-border: rgba(239, 68, 68, 0.35);
+      --danger-text: #fca5a5;
+      --info-bg: rgba(148, 163, 184, 0.12);
+      --info-border: #334155;
+      --info-text: #cbd5e1;
+      --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.28);
     }
 
     * { box-sizing: border-box; }
@@ -38,7 +79,7 @@
       color: var(--text);
       font-family: var(--font-sans);
       font-size: 14px;
-      line-height: 1.45;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -48,27 +89,77 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 20px 16px;
+      padding: 24px 16px;
+    }
+
+    .theme-corner {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-subtle);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .icon-btn:focus-visible,
+    .toggle-pw:focus-visible,
+    .submit-btn:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
 
     .auth-shell {
       width: 100%;
-      max-width: 390px;
+      max-width: 416px;
     }
 
     .brand-bar {
-      margin-bottom: 12px;
       display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 8px;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: var(--primary-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-copy {
+      min-width: 0;
     }
 
     .brand-name {
-      font-size: 0.95rem;
+      font-size: 1rem;
       font-weight: 600;
       color: var(--text);
-      letter-spacing: -0.01em;
+      letter-spacing: -0.015em;
+      line-height: 1.25;
     }
 
     .brand-scope {
@@ -81,39 +172,46 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 22px 20px 20px;
+      padding: 28px 26px 26px;
+      box-shadow: var(--shadow-card);
     }
 
     .header {
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
     }
 
     .title {
-      margin: 0 0 2px;
-      font-size: 1.1rem;
+      margin: 0 0 4px;
+      font-size: 1.22rem;
       font-weight: 600;
+      letter-spacing: -0.015em;
       color: var(--text);
     }
 
     .subtitle {
       margin: 0;
-      font-size: 0.84rem;
+      font-size: 0.86rem;
       color: var(--text-muted);
     }
 
     .banner {
       display: none;
-      margin-bottom: 14px;
-      padding: 9px 11px;
+      align-items: flex-start;
+      gap: 9px;
+      margin-bottom: 16px;
+      padding: 10px 12px;
       border-radius: var(--radius-sm);
       font-size: 0.84rem;
       font-weight: 500;
       border: 1px solid transparent;
     }
 
-    .banner.visible { display: block; }
+    .banner.visible { display: flex; }
+
+    .banner svg {
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
 
     .banner.error {
       background: var(--danger-bg);
@@ -128,34 +226,39 @@
     }
 
     .field {
-      margin-bottom: 14px;
+      margin-bottom: 16px;
     }
 
     label {
       display: block;
-      margin-bottom: 5px;
-      font-size: 0.8rem;
+      margin-bottom: 6px;
+      font-size: 0.82rem;
       font-weight: 500;
-      color: var(--text-soft);
+      color: var(--text-secondary);
     }
 
     input[type="text"],
     input[type="password"] {
       width: 100%;
-      min-height: 40px;
-      padding: 8px 10px;
+      min-height: 42px;
+      padding: 9px 12px;
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-sm);
       font-family: inherit;
-      font-size: 15px;
+      font-size: 0.92rem;
       color: var(--text);
       background: var(--surface);
-      transition: border-color 0.12s ease;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    input::placeholder {
+      color: var(--text-muted);
     }
 
     input:focus {
       outline: none;
-      border-color: var(--text);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
     }
 
     .password-wrap {
@@ -165,42 +268,47 @@
     }
 
     .password-wrap input {
-      padding-right: 68px;
+      padding-right: 76px;
     }
 
     .toggle-pw {
       position: absolute;
-      right: 5px;
+      right: 6px;
       min-height: 30px;
-      padding: 0 9px;
-      border: 1px solid var(--border-strong);
+      padding: 0 10px;
+      border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       background: var(--surface-subtle);
-      color: var(--text-soft);
+      color: var(--text-secondary);
       font-family: inherit;
-      font-size: 0.76rem;
+      font-size: 0.78rem;
       font-weight: 500;
       cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
     }
 
     .toggle-pw:hover {
-      background: #f3f4f6;
+      background: var(--border);
       color: var(--text);
     }
 
     .submit-btn {
       width: 100%;
-      min-height: 40px;
-      margin-top: 2px;
+      min-height: 42px;
+      margin-top: 4px;
       border: 1px solid var(--primary);
       border-radius: var(--radius-sm);
       background: var(--primary);
-      color: #ffffff;
+      color: var(--primary-text);
       font-family: inherit;
-      font-size: 0.88rem;
+      font-size: 0.9rem;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.12s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background 0.15s ease, opacity 0.15s ease;
     }
 
     .submit-btn:hover:not(:disabled) {
@@ -208,17 +316,45 @@
     }
 
     .submit-btn:disabled {
-      opacity: 0.6;
+      opacity: 0.65;
       cursor: not-allowed;
     }
 
+    .auth-meta {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
+    }
+
     @media (max-width: 600px) {
+      .card { padding: 22px 18px; }
       input[type="text"],
       input[type="password"] {
         font-size: 16px;
         min-height: 44px;
       }
-
       .submit-btn {
         min-height: 44px;
       }
@@ -226,31 +362,64 @@
   </style>
 </head>
 <body>
+  <div class="theme-corner">
+    <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Toggle color theme" title="Toggle light or dark theme">
+      <svg id="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+      </svg>
+      <svg id="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+      </svg>
+    </button>
+  </div>
+
   <div class="auth-shell">
     <div class="brand-bar">
-      <div class="brand-name">ANPR License Admin</div>
-      <div class="brand-scope">Operations Console</div>
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+          <path d="m9 12 2 2 4-4"></path>
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <div class="brand-name">ANPR Gate Licensing</div>
+        <div class="brand-scope">Administration Console</div>
+      </div>
     </div>
 
     <main class="card">
       <div class="header">
-        <h1 class="title">Sign In</h1>
-        <p class="subtitle">Authenticate with your owner or admin credentials.</p>
+        <h1 class="title">Sign in to console</h1>
+        <p class="subtitle">Authenticate with your owner or administrator account.</p>
       </div>
 
-      <div id="status-banner" class="banner info" role="status"></div>
-      <div id="error-banner" class="banner error" role="alert"></div>
+      <div id="status-banner" class="banner info" role="status">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M12 16v-4M12 8h.01"></path>
+        </svg>
+        <span id="status-banner-text"></span>
+      </div>
+
+      <div id="error-banner" class="banner error" role="alert">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="m15 9-6 6M9 9l6 6"></path>
+        </svg>
+        <span id="error-banner-text"></span>
+      </div>
 
       <form id="login-form" novalidate>
         <div class="field">
           <label for="username">Username or Email</label>
-          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Enter username or registered email" required />
+          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Enter username or registered email" required autofocus />
         </div>
 
         <div class="field">
           <label for="password">Password</label>
           <div class="password-wrap">
-            <input id="password" name="password" type="password" autocomplete="current-password" required />
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required />
             <button type="button" id="toggle-pw" class="toggle-pw" aria-label="Show password">Show</button>
           </div>
         </div>
@@ -258,16 +427,50 @@
         <button type="submit" id="submit-btn" class="submit-btn">Sign In</button>
       </form>
     </main>
+
+    <div class="auth-meta">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect>
+        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+      </svg>
+      <span>Short-lived signed session &middot; Revocable on sign-out</span>
+    </div>
   </div>
 
   <script>
     (function () {
       const TOKEN_KEY = "anpr_admin_token";
       const EXPIRES_KEY = "anpr_admin_expires_at";
+      const THEME_KEY = "anpr_admin_theme";
+
+      function syncThemeIcons() {
+        const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+        const moon = document.getElementById("theme-icon-moon");
+        const sun = document.getElementById("theme-icon-sun");
+        if (moon) moon.style.display = isDark ? "none" : "block";
+        if (sun) sun.style.display = isDark ? "block" : "none";
+      }
+      syncThemeIcons();
+
+      const themeBtn = document.getElementById("theme-toggle-btn");
+      if (themeBtn) {
+        themeBtn.addEventListener("click", function () {
+          const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+          if (next === "dark") {
+            document.documentElement.setAttribute("data-theme", "dark");
+          } else {
+            document.documentElement.removeAttribute("data-theme");
+          }
+          try { localStorage.setItem(THEME_KEY, next); } catch (_e) { }
+          syncThemeIcons();
+        });
+      }
 
       const params = new URLSearchParams(window.location.search);
       const statusBanner = document.getElementById("status-banner");
+      const statusBannerText = document.getElementById("status-banner-text");
       const errorBanner = document.getElementById("error-banner");
+      const errorBannerText = document.getElementById("error-banner-text");
       const form = document.getElementById("login-form");
       const usernameInput = document.getElementById("username");
       const passwordInput = document.getElementById("password");
@@ -277,12 +480,12 @@
       if (params.get("expired") === "1") {
         sessionStorage.removeItem(TOKEN_KEY);
         sessionStorage.removeItem(EXPIRES_KEY);
-        statusBanner.textContent = "Your session has expired. Please sign in again.";
+        statusBannerText.textContent = "Your session has expired. Please sign in again.";
         statusBanner.classList.add("visible");
       } else if (params.get("logged_out") === "1") {
         sessionStorage.removeItem(TOKEN_KEY);
         sessionStorage.removeItem(EXPIRES_KEY);
-        statusBanner.textContent = "You have been signed out.";
+        statusBannerText.textContent = "You have been signed out cleanly.";
         statusBanner.classList.add("visible");
       }
 
@@ -294,28 +497,33 @@
       });
 
       function showError(msg) {
-        errorBanner.textContent = msg;
+        errorBannerText.textContent = msg;
         errorBanner.classList.add("visible");
       }
 
       function clearError() {
-        errorBanner.textContent = "";
+        errorBannerText.textContent = "";
         errorBanner.classList.remove("visible");
       }
 
+      let submitting = false;
       form.addEventListener("submit", async function (evt) {
         evt.preventDefault();
+        if (submitting) return;
         clearError();
 
         const username = usernameInput.value.trim();
         const password = passwordInput.value;
         if (!username || !password) {
-          showError("Please enter both username or email and password.");
+          showError("Please enter both your username or email and password.");
+          if (!username) usernameInput.focus();
+          else passwordInput.focus();
           return;
         }
 
+        submitting = true;
         submitBtn.disabled = true;
-        submitBtn.textContent = "Verifying...";
+        submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Verifying...</span>';
 
         try {
           const resp = await fetch("/api/v1/admin/login", {
@@ -327,6 +535,7 @@
           const data = await resp.json().catch(function () { return {}; });
           if (!resp.ok) {
             showError(data.detail || "Sign in failed. Please check your credentials.");
+            submitting = false;
             submitBtn.disabled = false;
             submitBtn.textContent = "Sign In";
             return;
@@ -341,6 +550,7 @@
           window.location.replace("/admin");
         } catch (_err) {
           showError("Network error while signing in. Please try again.");
+          submitting = false;
           submitBtn.disabled = false;
           submitBtn.textContent = "Sign In";
         }

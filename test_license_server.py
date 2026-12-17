@@ -4024,5 +4024,69 @@ def test_section14_server_managed_branding_auth_validation_versioning_and_reset(
     assert "/api/v1/admin/branding/logo" in dash_html
 
 
+def test_enterprise_admin_ui_redesign_invariants():
+    """
+    Enterprise UI/UX redesign regression checks:
+      - Zero raw browser window.confirm() popups remain (all routed via #app-confirm-modal)
+      - Zero emoji icons or forbidden AI-template gradients/glows
+      - Zero leaked admin secrets in client HTML/JS
+      - Core enterprise controls exist: sidebar shell, light/dark theme toggle,
+        searchable/sortable/paginated licenses table, renew & details modals,
+        categorized/paginated audit activity log, masked device chips, health indicator,
+        and lazy tab loading.
+    """
+    ui_dir = Path(__file__).resolve().parent / "admin_ui"
+    login_html = (ui_dir / "login.html").read_text(encoding="utf-8")
+    dash_html = (ui_dir / "dashboard.html").read_text(encoding="utf-8")
+
+    # No native browser confirm() popups — all destructive actions use confirmation modals
+    assert "window.confirm(" not in dash_html
+
+    # Zero emoji/dingbat icons and zero forbidden gradients/secrets in both files
+    for label, content in (("login.html", login_html), ("dashboard.html", dash_html)):
+        for forbidden in (
+            "radial-gradient",
+            "linear-gradient",
+            "homeGlowBreath",
+            "homeAmbientShift",
+            "text-shadow",
+            "LICENSE_ADMIN_TOKEN",
+            "ADMIN_PASSWORD",
+            "X-Admin-Token",
+        ):
+            assert forbidden not in content, f"Forbidden token {forbidden!r} in {label}"
+        for ch in content:
+            cp = ord(ch)
+            assert not ((0x1F300 <= cp <= 0x1FAFF) or (0x2600 <= cp <= 0x27BF)), (
+                f"Emoji character {ch!r} ({hex(cp)}) found in {label}"
+            )
+
+    # Enterprise dashboard UI markers
+    for marker in (
+        'id="app-sidebar"',
+        'id="theme-toggle-btn"',
+        'id="service-health-pill"',
+        'id="app-confirm-modal"',
+        'id="renew-license-modal"',
+        'id="license-detail-modal"',
+        'id="license-binding-filter"',
+        'id="license-sort-select"',
+        'data-lic-status-filter="trial"',
+        'data-lic-status-filter="unactivated"',
+        'id="audit-search"',
+        'data-audit-category="security"',
+        'id="audit-pagination"',
+        'function renderDeviceChip(',
+        'async function ensureTabLoaded(',
+    ):
+        assert marker in dash_html, f"Missing enterprise dashboard marker: {marker}"
+
+    # Login page theme toggle & clean form markers
+    assert 'id="theme-toggle-btn"' in login_html
+    assert 'id="login-form"' in login_html
+    assert "Username or Email" in login_html
+
+
+
 
 
