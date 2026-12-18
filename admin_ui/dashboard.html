@@ -5,45 +5,52 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ANPR Gate Licensing — Administration Console</title>
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151923'/%3E%3Cpath d='M16 26s7-3.5 7-9V9l-7-3-7 3v8c0 5.5 7 9 7 9Z' fill='none' stroke='%23f59e0b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='m13 16 2.1 2.1L19.5 13.7' fill='none' stroke='%23f59e0b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("anpr_admin_theme");
-        if (t === "dark") {
-          document.documentElement.setAttribute("data-theme", "dark");
-        }
+        var pref = localStorage.getItem("anpr_admin_theme") || "system";
+        if (pref !== "light" && pref !== "dark" && pref !== "system") pref = "system";
+        var sysDark = Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        var eff = pref === "system" ? (sysDark ? "dark" : "light") : pref;
+        document.documentElement.setAttribute("data-theme-pref", pref);
+        document.documentElement.setAttribute("data-theme", eff);
       } catch (_e) { }
     })();
   </script>
   <style>
     /* =====================================================================
-       DESIGN SYSTEM TOKENS — LIGHT THEME (DEFAULT) & DARK THEME
+       DESIGN SYSTEM TOKENS — ANPR GATE CHARCOAL & AMBER (SYSTEM / LIGHT / DARK)
        Zero gradients, zero glowing orbs, zero text shadows.
        ===================================================================== */
     :root {
       color-scheme: light;
-      --bg: #f8fafc;
+      --bg: #f4f5f7;
       --surface: #ffffff;
       --surface-elevated: #ffffff;
-      --surface-subtle: #f1f5f9;
-      --surface-hover: #f8fafc;
+      --surface-subtle: #f9fafb;
+      --surface-hover: #f3f4f6;
       --sidebar-bg: #ffffff;
-      --sidebar-active-bg: #f1f5f9;
-      --text: #0f172a;
-      --text-soft: #334155;
-      --text-muted: #64748b;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
+      --sidebar-active-bg: #fffbeb;
+      --text: #15171a;
+      --text-soft: #374151;
+      --text-muted: #6b7280;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
 
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --accent-soft: #eff6ff;
-      --accent-border: #bfdbfe;
-      --accent-ring: rgba(37, 99, 235, 0.22);
+      --accent: #b45309;
+      --accent-brand: #f59e0b;
+      --accent-hover: #92400e;
+      --accent-soft: #fffbeb;
+      --accent-border: #fde68a;
+      --accent-ring: rgba(245, 158, 11, 0.28);
 
-      --primary: #0f172a;
-      --primary-hover: #1e293b;
+      --primary: #151923;
+      --primary-hover: #232a3b;
       --primary-text: #ffffff;
+
+      --brand-tile-bg: #151923;
+      --brand-tile-border: #2a3244;
 
       --green: #16a34a;
       --green-btn: #15803d;
@@ -52,10 +59,14 @@
       --green-border: #bbf7d0;
       --green-text: #166534;
 
-      --amber: #d97706;
+      --amber: #f59e0b;
       --amber-bg: #fffbeb;
       --amber-border: #fde68a;
       --amber-text: #92400e;
+
+      --expired-bg: #fff7ed;
+      --expired-border: #fed7aa;
+      --expired-text: #9a3412;
 
       --red: #dc2626;
       --red-hover: #b91c1c;
@@ -63,26 +74,27 @@
       --red-border: #fecaca;
       --red-text: #b91c1c;
 
-      --blue: #2563eb;
-      --blue-bg: #eff6ff;
-      --blue-border: #bfdbfe;
-      --blue-text: #1d4ed8;
+      /* Harmonized info / neutral-accent tokens aligned with Charcoal & Amber */
+      --blue: #d97706;
+      --blue-bg: #fffbeb;
+      --blue-border: #fde68a;
+      --blue-text: #92400e;
 
-      --indigo-bg: #eef2ff;
-      --indigo-border: #c7d2fe;
-      --indigo-text: #3730a3;
+      --indigo-bg: #f3f4f6;
+      --indigo-border: #d1d5db;
+      --indigo-text: #374151;
 
-      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-      --shadow-popover: 0 10px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
-      --shadow-modal: 0 20px 44px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+      --shadow-xs: 0 1px 2px rgba(21, 23, 26, 0.04);
+      --shadow-sm: 0 1px 3px rgba(21, 23, 26, 0.06), 0 1px 2px rgba(21, 23, 26, 0.04);
+      --shadow-popover: 0 10px 24px rgba(21, 23, 26, 0.12), 0 2px 6px rgba(21, 23, 26, 0.06);
+      --shadow-modal: 0 20px 44px rgba(21, 23, 26, 0.22), 0 4px 12px rgba(21, 23, 26, 0.08);
 
       --radius: 10px;
       --radius-sm: 6px;
       --radius-xs: 4px;
 
-      --sidebar-w: 256px;
-      --topbar-h: 58px;
+      --sidebar-w: 258px;
+      --topbar-h: 60px;
 
       --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -90,28 +102,32 @@
 
     [data-theme="dark"] {
       color-scheme: dark;
-      --bg: #0b1120;
-      --surface: #111827;
-      --surface-elevated: #172033;
-      --surface-subtle: #1a2438;
-      --surface-hover: #1e293b;
-      --sidebar-bg: #0f172a;
-      --sidebar-active-bg: #1e293b;
-      --text: #f8fafc;
-      --text-soft: #cbd5e1;
-      --text-muted: #94a3b8;
-      --border: #1e293b;
-      --border-strong: #334155;
+      --bg: #0e1015;
+      --surface: #151923;
+      --surface-elevated: #1b202c;
+      --surface-subtle: #191e29;
+      --surface-hover: #212736;
+      --sidebar-bg: #11141b;
+      --sidebar-active-bg: rgba(245, 158, 11, 0.12);
+      --text: #f3f4f6;
+      --text-soft: #d1d5db;
+      --text-muted: #9ca3af;
+      --border: #252b38;
+      --border-strong: #374151;
 
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
-      --accent-soft: rgba(59, 130, 246, 0.14);
-      --accent-border: rgba(59, 130, 246, 0.35);
-      --accent-ring: rgba(59, 130, 246, 0.32);
+      --accent: #f59e0b;
+      --accent-brand: #f59e0b;
+      --accent-hover: #fbbf24;
+      --accent-soft: rgba(245, 158, 11, 0.12);
+      --accent-border: rgba(245, 158, 11, 0.34);
+      --accent-ring: rgba(245, 158, 11, 0.32);
 
-      --primary: #f8fafc;
-      --primary-hover: #e2e8f0;
-      --primary-text: #0f172a;
+      --primary: #f59e0b;
+      --primary-hover: #fbbf24;
+      --primary-text: #15171a;
+
+      --brand-tile-bg: #0e1015;
+      --brand-tile-border: #2c3446;
 
       --green: #22c55e;
       --green-btn: #16a34a;
@@ -125,25 +141,29 @@
       --amber-border: rgba(245, 158, 11, 0.34);
       --amber-text: #fcd34d;
 
+      --expired-bg: rgba(234, 88, 12, 0.15);
+      --expired-border: rgba(234, 88, 12, 0.36);
+      --expired-text: #fdba74;
+
       --red: #ef4444;
       --red-hover: #dc2626;
       --red-bg: rgba(239, 68, 68, 0.13);
       --red-border: rgba(239, 68, 68, 0.34);
       --red-text: #fca5a5;
 
-      --blue: #60a5fa;
-      --blue-bg: rgba(59, 130, 246, 0.14);
-      --blue-border: rgba(59, 130, 246, 0.34);
-      --blue-text: #93c5fd;
+      --blue: #f59e0b;
+      --blue-bg: rgba(245, 158, 11, 0.13);
+      --blue-border: rgba(245, 158, 11, 0.34);
+      --blue-text: #fcd34d;
 
-      --indigo-bg: rgba(99, 102, 241, 0.15);
-      --indigo-border: rgba(99, 102, 241, 0.36);
-      --indigo-text: #a5b4fc;
+      --indigo-bg: rgba(156, 163, 175, 0.12);
+      --indigo-border: #374151;
+      --indigo-text: #d1d5db;
 
-      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
-      --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.3);
-      --shadow-popover: 0 12px 28px rgba(0, 0, 0, 0.45);
-      --shadow-modal: 0 24px 48px rgba(0, 0, 0, 0.55);
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.36);
+      --shadow-popover: 0 12px 28px rgba(0, 0, 0, 0.5);
+      --shadow-modal: 0 24px 48px rgba(0, 0, 0, 0.62);
     }
 
     * {
@@ -241,6 +261,7 @@
       flex-shrink: 0;
       background: var(--sidebar-bg);
       border-right: 1px solid var(--border);
+      border-top: 3px solid var(--accent-brand);
       display: flex;
       flex-direction: column;
       position: sticky;
@@ -251,7 +272,7 @@
 
     .sidebar-brand {
       height: var(--topbar-h);
-      padding: 0 16px;
+      padding: 0 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -268,15 +289,25 @@
     }
 
     .brand-mark {
-      width: 30px;
-      height: 30px;
-      border-radius: 7px;
-      background: var(--primary);
-      color: var(--primary-text);
+      width: 38px;
+      height: 44px;
+      border-radius: 8px;
+      background: var(--brand-tile-bg);
+      border: 1px solid var(--brand-tile-border);
+      color: var(--accent-brand);
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      padding: 3px;
+      overflow: hidden;
       flex-shrink: 0;
+    }
+
+    .brand-logo-img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: none;
     }
 
     .brand-title {
@@ -358,13 +389,13 @@
 
     .tab-btn.active {
       background: var(--sidebar-active-bg);
-      border-color: var(--border);
+      border-color: var(--accent-border);
       color: var(--text);
       font-weight: 600;
     }
 
     .tab-btn.active svg {
-      color: var(--accent);
+      color: var(--accent-brand);
     }
 
     .tab-btn.hidden {
@@ -784,7 +815,12 @@
       color: var(--red-text);
     }
 
-    .badge-expired,
+    .badge-expired {
+      background: var(--expired-bg);
+      border-color: var(--expired-border);
+      color: var(--expired-text);
+    }
+
     .badge-handover,
     .badge-suspended,
     .badge-owner {
@@ -1234,9 +1270,9 @@
     }
 
     .fleet-bar-seg.seg-active { background: var(--green); }
-    .fleet-bar-seg.seg-trial { background: var(--blue); }
-    .fleet-bar-seg.seg-expiring { background: var(--amber); }
-    .fleet-bar-seg.seg-expired { background: #f97316; }
+    .fleet-bar-seg.seg-trial { background: var(--accent-brand); }
+    .fleet-bar-seg.seg-expiring { background: #ea580c; }
+    .fleet-bar-seg.seg-expired { background: #6b7280; }
     .fleet-bar-seg.seg-revoked { background: var(--red); }
 
     .fleet-legend {
@@ -2692,8 +2728,9 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Console navigation">
       <div class="sidebar-brand">
         <div class="brand-link">
-          <div class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <div class="brand-mark">
+            <img id="sidebar-brand-logo-img" class="brand-logo-img" alt="Organization logo" />
+            <svg id="sidebar-brand-logo-fallback" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
               <path d="m9 12 2 2 4-4"></path>
             </svg>
@@ -2854,14 +2891,20 @@
             <span class="health-dot" aria-hidden="true"></span>
             <span id="service-health-text">Checking API…</span>
           </span>
-          <button type="button" id="theme-toggle-btn" class="btn btn-icon" aria-label="Toggle light or dark theme" title="Toggle light / dark theme">
-            <svg id="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          <button type="button" id="theme-toggle-btn" class="btn" aria-label="Switch color theme" title="Cycle theme: System, Light, Dark">
+            <svg id="theme-icon-system" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect width="20" height="14" x="2" y="3" rx="2"></rect>
+              <line x1="8" x2="16" y1="21" y2="21"></line>
+              <line x1="12" x2="12" y1="17" y2="21"></line>
             </svg>
-            <svg id="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
+            <svg id="theme-icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
               <circle cx="12" cy="12" r="4"></circle>
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
             </svg>
+            <svg id="theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+            <span id="theme-label" class="topbar-btn-label">System</span>
           </button>
           <button type="button" id="refresh-btn" class="btn" title="Refresh active view and summary counts">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3174,7 +3217,7 @@
               <span class="badge badge-owner">System Owner</span>
             </div>
             <div style="display:flex; flex-wrap:wrap; align-items:center; gap:16px;">
-              <div style="width:52px; height:60px; border-radius:8px; background:#0f172a; border:1px solid var(--border-strong); display:flex; align-items:center; justify-content:center; padding:3px; flex-shrink:0;">
+              <div style="width:52px; height:60px; border-radius:8px; background:#151923; border:1px solid #2a3244; display:flex; align-items:center; justify-content:center; padding:3px; flex-shrink:0;">
                 <img id="branding-logo-preview" alt="Sidebar logo preview" style="max-width:46px; max-height:54px; object-fit:contain; display:none;" />
                 <span id="branding-logo-default-tag" style="font-size:0.65rem; font-weight:700; color:#f59e0b; text-align:center; line-height:1.15;">DEFAULT<br />LOGO</span>
               </div>
@@ -3990,21 +4033,97 @@
         );
       }
 
-      function syncThemeIcons() {
-        const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-        const moon = document.getElementById("theme-icon-moon");
-        const sun = document.getElementById("theme-icon-sun");
-        if (moon) moon.style.display = isDark ? "none" : "block";
-        if (sun) sun.style.display = isDark ? "block" : "none";
+      const DEFAULT_FAVICON_HREF = document.getElementById("app-favicon") ? document.getElementById("app-favicon").href : "";
+      const colorSchemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+      function getThemePreference() {
+        try {
+          const v = localStorage.getItem(THEME_KEY);
+          if (v === "light" || v === "dark" || v === "system") return v;
+        } catch (_e) { }
+        return "system";
       }
-      syncThemeIcons();
+
+      function applyTheme(pref) {
+        const mode = (pref === "light" || pref === "dark" || pref === "system") ? pref : "system";
+        const eff = mode === "system" ? (colorSchemeQuery && colorSchemeQuery.matches ? "dark" : "light") : mode;
+        document.documentElement.setAttribute("data-theme-pref", mode);
+        document.documentElement.setAttribute("data-theme", eff);
+
+        const iconSys = document.getElementById("theme-icon-system");
+        const iconSun = document.getElementById("theme-icon-sun");
+        const iconMoon = document.getElementById("theme-icon-moon");
+        const lbl = document.getElementById("theme-label");
+        const btn = document.getElementById("theme-toggle-btn");
+        if (iconSys) iconSys.style.display = mode === "system" ? "block" : "none";
+        if (iconSun) iconSun.style.display = mode === "light" ? "block" : "none";
+        if (iconMoon) iconMoon.style.display = mode === "dark" ? "block" : "none";
+        if (lbl) lbl.textContent = mode === "system" ? "System" : (mode === "light" ? "Light" : "Dark");
+        if (btn) {
+          const nextMode = mode === "system" ? "Light" : (mode === "light" ? "Dark" : "System");
+          btn.title = "Theme: " + (mode === "system" ? "System (" + eff + ")" : mode) + " — click to switch to " + nextMode;
+        }
+      }
+      applyTheme(getThemePreference());
+
+      if (colorSchemeQuery && typeof colorSchemeQuery.addEventListener === "function") {
+        colorSchemeQuery.addEventListener("change", function () {
+          if (getThemePreference() === "system") applyTheme("system");
+        });
+      }
 
       function toggleTheme() {
-        const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-        if (next === "dark") document.documentElement.setAttribute("data-theme", "dark");
-        else document.documentElement.removeAttribute("data-theme");
+        const cur = getThemePreference();
+        const next = cur === "system" ? "light" : (cur === "light" ? "dark" : "system");
         try { localStorage.setItem(THEME_KEY, next); } catch (_e) { }
-        syncThemeIcons();
+        applyTheme(next);
+      }
+
+      function applyDynamicBrandLogo(branding) {
+        const img = document.getElementById("sidebar-brand-logo-img");
+        const fallback = document.getElementById("sidebar-brand-logo-fallback");
+        const fav = document.getElementById("app-favicon");
+        if (!img || !fallback) return;
+
+        const hasCustom = Boolean(branding && branding.has_custom_logo);
+        let src = "";
+        if (hasCustom) {
+          if (branding.image_data_uri) {
+            src = safeDataUri(branding.image_data_uri);
+          } else if (typeof branding.logo_url === "string" && branding.logo_url.startsWith("/api/v1/branding/logo")) {
+            src = branding.logo_url;
+          }
+        }
+
+        if (hasCustom && src) {
+          img.onload = function () {
+            img.style.display = "block";
+            fallback.style.display = "none";
+            if (fav) fav.href = src;
+          };
+          img.onerror = function () {
+            img.style.display = "none";
+            fallback.style.display = "block";
+            if (fav && DEFAULT_FAVICON_HREF) fav.href = DEFAULT_FAVICON_HREF;
+          };
+          img.src = src;
+        } else {
+          img.removeAttribute("src");
+          img.style.display = "none";
+          fallback.style.display = "block";
+          if (fav && DEFAULT_FAVICON_HREF) fav.href = DEFAULT_FAVICON_HREF;
+        }
+      }
+
+      async function loadPublicBranding() {
+        try {
+          const resp = await fetch("/api/v1/branding", { cache: "no-store" });
+          if (!resp.ok) return;
+          const b = await resp.json().catch(function () { return null; });
+          if (b) applyDynamicBrandLogo(b);
+        } catch (_e) {
+          // Keep built-in default emblem silently
+        }
       }
 
       function setMobileDrawerOpen(open) {
@@ -4972,9 +5091,9 @@
         if (totalLic > 0) {
           const segs = [
             { cls: "seg-active", color: "var(--green)", label: "Paid Active", count: paidActiveLic },
-            { cls: "seg-trial", color: "var(--blue)", label: "Active Trial", count: activeTrialLic },
-            { cls: "seg-expiring", color: "var(--amber)", label: "Expiring Soon", count: expiringSoonLic },
-            { cls: "seg-expired", color: "#f97316", label: "Expired", count: expiredLic },
+            { cls: "seg-trial", color: "var(--accent-brand)", label: "Active Trial", count: activeTrialLic },
+            { cls: "seg-expiring", color: "#ea580c", label: "Expiring Soon", count: expiringSoonLic },
+            { cls: "seg-expired", color: "#6b7280", label: "Expired", count: expiredLic },
             { cls: "seg-revoked", color: "var(--red)", label: "Revoked / Suspended", count: revokedLic + suspendedLic },
           ].filter(function (seg) { return seg.count > 0; });
           const segTotal = segs.reduce(function (acc, seg) { return acc + seg.count; }, 0) || totalLic;
@@ -6006,6 +6125,7 @@
           loadAuditLog(),
           loadInbox().catch(function () { }),
           checkServiceHealth(),
+          loadPublicBranding(),
         ]);
         state.loadedTabs.home = true;
         state.loadedTabs.inbox = true;
@@ -6599,7 +6719,7 @@
           applySessionHeader(session);
           // Mark inactive tabs stale so their next visit fetches fresh data
           state.loadedTabs = {};
-          const jobs = [loadSummary(), checkServiceHealth(), ensureTabLoaded(state.activeTab, true)];
+          const jobs = [loadSummary(), checkServiceHealth(), loadPublicBranding(), ensureTabLoaded(state.activeTab, true)];
           if (state.activeTab !== "home") {
             jobs.push(loadLicenses(), loadAuditLog());
           }
@@ -6855,6 +6975,7 @@
       }
 
       function renderAdminBranding(b) {
+        applyDynamicBrandLogo(b);
         const preview = document.getElementById("branding-logo-preview");
         const defTag = document.getElementById("branding-logo-default-tag");
         const stEl = document.getElementById("branding-logo-status");

@@ -4078,13 +4078,32 @@ def test_enterprise_admin_ui_redesign_invariants():
         'id="audit-pagination"',
         'function renderDeviceChip(',
         'async function ensureTabLoaded(',
+        'id="sidebar-brand-logo-img"',
+        'id="app-favicon"',
+        'id="theme-icon-system"',
+        'prefers-color-scheme: dark',
+        'function applyDynamicBrandLogo(',
+        'async function loadPublicBranding(',
+        '/api/v1/branding',
+        '#151923',
+        '#f59e0b',
     ):
         assert marker in dash_html, f"Missing enterprise dashboard marker: {marker}"
 
-    # Login page theme toggle & clean form markers
-    assert 'id="theme-toggle-btn"' in login_html
-    assert 'id="login-form"' in login_html
-    assert "Username or Email" in login_html
+    # Login page theme toggle, ANPR Gate Charcoal & Amber palette, dynamic logo & favicon
+    for marker in (
+        'id="theme-toggle-btn"',
+        'id="theme-icon-system"',
+        'id="login-brand-logo-img"',
+        'id="app-favicon"',
+        'prefers-color-scheme: dark',
+        '/api/v1/branding',
+        '#151923',
+        '#f59e0b',
+        'id="login-form"',
+        'Username or Email',
+    ):
+        assert marker in login_html, f"Missing login page marker: {marker}"
 
 
 

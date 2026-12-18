@@ -4,68 +4,79 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sign In — ANPR License Console</title>
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151923'/%3E%3Cpath d='M16 26s7-3.5 7-9V9l-7-3-7 3v8c0 5.5 7 9 7 9Z' fill='none' stroke='%23f59e0b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='m13 16 2.1 2.1L19.5 13.7' fill='none' stroke='%23f59e0b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("anpr_admin_theme");
-        if (t === "dark") {
-          document.documentElement.setAttribute("data-theme", "dark");
-        }
+        var pref = localStorage.getItem("anpr_admin_theme") || "system";
+        if (pref !== "light" && pref !== "dark" && pref !== "system") pref = "system";
+        var sysDark = Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        var eff = pref === "system" ? (sysDark ? "dark" : "light") : pref;
+        document.documentElement.setAttribute("data-theme-pref", pref);
+        document.documentElement.setAttribute("data-theme", eff);
       } catch (_e) { }
     })();
   </script>
   <style>
     :root {
-      --bg: #f8fafc;
+      color-scheme: light;
+      --bg: #f4f5f7;
       --surface: #ffffff;
-      --surface-subtle: #f1f5f9;
-      --text: #0f172a;
-      --text-secondary: #334155;
-      --text-muted: #64748b;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --accent-soft: #eff6ff;
-      --accent-ring: rgba(37, 99, 235, 0.22);
-      --primary: #0f172a;
-      --primary-hover: #1e293b;
+      --surface-subtle: #f9fafb;
+      --text: #15171a;
+      --text-secondary: #374151;
+      --text-muted: #6b7280;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --accent: #d97706;
+      --accent-brand: #f59e0b;
+      --accent-hover: #b45309;
+      --accent-soft: #fffbeb;
+      --accent-ring: rgba(245, 158, 11, 0.28);
+      --primary: #151923;
+      --primary-hover: #232a3b;
       --primary-text: #ffffff;
+      --brand-tile-bg: #151923;
+      --brand-tile-border: #2a3244;
       --danger-bg: #fef2f2;
       --danger-border: #fecaca;
       --danger-text: #b91c1c;
-      --info-bg: #f1f5f9;
-      --info-border: #cbd5e1;
-      --info-text: #334155;
-      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.04);
+      --info-bg: #f3f4f6;
+      --info-border: #d1d5db;
+      --info-text: #374151;
+      --shadow-card: 0 1px 3px rgba(21, 23, 26, 0.06), 0 8px 24px rgba(21, 23, 26, 0.04);
       --radius: 10px;
       --radius-sm: 6px;
       --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
 
     [data-theme="dark"] {
-      --bg: #0b1120;
-      --surface: #111827;
-      --surface-subtle: #1e293b;
-      --text: #f8fafc;
-      --text-secondary: #cbd5e1;
-      --text-muted: #94a3b8;
-      --border: #1f2937;
-      --border-strong: #334155;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
-      --accent-soft: rgba(59, 130, 246, 0.14);
-      --accent-ring: rgba(59, 130, 246, 0.32);
-      --primary: #f8fafc;
-      --primary-hover: #e2e8f0;
-      --primary-text: #0f172a;
+      color-scheme: dark;
+      --bg: #0e1015;
+      --surface: #151923;
+      --surface-subtle: #1b202c;
+      --text: #f3f4f6;
+      --text-secondary: #d1d5db;
+      --text-muted: #9ca3af;
+      --border: #252b38;
+      --border-strong: #374151;
+      --accent: #f59e0b;
+      --accent-brand: #f59e0b;
+      --accent-hover: #fbbf24;
+      --accent-soft: rgba(245, 158, 11, 0.12);
+      --accent-ring: rgba(245, 158, 11, 0.32);
+      --primary: #f59e0b;
+      --primary-hover: #fbbf24;
+      --primary-text: #15171a;
+      --brand-tile-bg: #0e1015;
+      --brand-tile-border: #2c3446;
       --danger-bg: rgba(239, 68, 68, 0.12);
       --danger-border: rgba(239, 68, 68, 0.35);
       --danger-text: #fca5a5;
-      --info-bg: rgba(148, 163, 184, 0.12);
-      --info-border: #334155;
-      --info-text: #cbd5e1;
-      --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.28);
+      --info-bg: rgba(156, 163, 175, 0.12);
+      --info-border: #374151;
+      --info-text: #d1d5db;
+      --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.42), 0 12px 32px rgba(0, 0, 0, 0.34);
     }
 
     * { box-sizing: border-box; }
@@ -98,64 +109,88 @@
       right: 16px;
     }
 
-    .icon-btn {
+    .theme-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 36px;
+      gap: 6px;
       height: 36px;
+      padding: 0 11px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 500;
       cursor: pointer;
       transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     }
 
-    .icon-btn:hover {
+    .theme-btn:hover {
       background: var(--surface-subtle);
       border-color: var(--border-strong);
       color: var(--text);
     }
 
-    .icon-btn:focus-visible,
+    .theme-btn:focus-visible,
     .toggle-pw:focus-visible,
     .submit-btn:focus-visible,
     input:focus-visible {
-      outline: 2px solid var(--accent);
+      outline: 2px solid var(--accent-brand);
       outline-offset: 2px;
     }
 
     .auth-shell {
       width: 100%;
-      max-width: 416px;
+      max-width: 420px;
     }
 
     .brand-bar {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 13px;
       margin-bottom: 18px;
     }
 
     .brand-mark {
-      width: 38px;
-      height: 38px;
-      border-radius: 8px;
-      background: var(--primary);
-      color: var(--primary-text);
+      width: 44px;
+      height: 50px;
+      border-radius: 9px;
+      background: var(--brand-tile-bg);
+      border: 1px solid var(--brand-tile-border);
+      color: var(--accent-brand);
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      padding: 4px;
+      overflow: hidden;
       flex-shrink: 0;
+    }
+
+    .brand-logo-img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: none;
     }
 
     .brand-copy {
       min-width: 0;
     }
 
+    .brand-eyebrow {
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      line-height: 1.2;
+      margin-bottom: 2px;
+    }
+
     .brand-name {
-      font-size: 1rem;
+      font-size: 1.02rem;
       font-weight: 600;
       color: var(--text);
       letter-spacing: -0.015em;
@@ -171,8 +206,9 @@
       width: 100%;
       background: var(--surface);
       border: 1px solid var(--border);
+      border-top: 3px solid var(--accent-brand);
       border-radius: var(--radius);
-      padding: 28px 26px 26px;
+      padding: 26px 26px 26px;
       box-shadow: var(--shadow-card);
     }
 
@@ -257,7 +293,7 @@
 
     input:focus {
       outline: none;
-      border-color: var(--accent);
+      border-color: var(--accent-brand);
       box-shadow: 0 0 0 3px var(--accent-ring);
     }
 
@@ -308,11 +344,12 @@
       align-items: center;
       justify-content: center;
       gap: 8px;
-      transition: background 0.15s ease, opacity 0.15s ease;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
     }
 
     .submit-btn:hover:not(:disabled) {
       background: var(--primary-hover);
+      border-color: var(--primary-hover);
     }
 
     .submit-btn:disabled {
@@ -363,26 +400,34 @@
 </head>
 <body>
   <div class="theme-corner">
-    <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Toggle color theme" title="Toggle light or dark theme">
-      <svg id="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+    <button type="button" id="theme-toggle-btn" class="theme-btn" aria-label="Switch color theme" title="Cycle theme: System, Light, Dark">
+      <svg id="theme-icon-system" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="20" height="14" x="2" y="3" rx="2"></rect>
+        <line x1="8" x2="16" y1="21" y2="21"></line>
+        <line x1="12" x2="12" y1="17" y2="21"></line>
       </svg>
-      <svg id="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
+      <svg id="theme-icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
         <circle cx="12" cy="12" r="4"></circle>
         <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
       </svg>
+      <svg id="theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+      </svg>
+      <span id="theme-label">System</span>
     </button>
   </div>
 
   <div class="auth-shell">
     <div class="brand-bar">
-      <div class="brand-mark" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <div class="brand-mark">
+        <img id="login-brand-logo-img" class="brand-logo-img" alt="Organization logo" />
+        <svg id="login-brand-logo-fallback" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
           <path d="m9 12 2 2 4-4"></path>
         </svg>
       </div>
       <div class="brand-copy">
+        <div class="brand-eyebrow">ANPR Gate Sentinel</div>
         <div class="brand-name">ANPR Gate Licensing</div>
         <div class="brand-scope">Administration Console</div>
       </div>
@@ -442,29 +487,85 @@
       const TOKEN_KEY = "anpr_admin_token";
       const EXPIRES_KEY = "anpr_admin_expires_at";
       const THEME_KEY = "anpr_admin_theme";
+      const DEFAULT_FAVICON = document.getElementById("app-favicon") ? document.getElementById("app-favicon").href : "";
+      const colorSchemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
-      function syncThemeIcons() {
-        const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-        const moon = document.getElementById("theme-icon-moon");
-        const sun = document.getElementById("theme-icon-sun");
-        if (moon) moon.style.display = isDark ? "none" : "block";
-        if (sun) sun.style.display = isDark ? "block" : "none";
+      function getThemePreference() {
+        try {
+          const v = localStorage.getItem(THEME_KEY);
+          if (v === "light" || v === "dark" || v === "system") return v;
+        } catch (_e) { }
+        return "system";
       }
-      syncThemeIcons();
+
+      function applyTheme(pref) {
+        const mode = (pref === "light" || pref === "dark" || pref === "system") ? pref : "system";
+        const eff = mode === "system" ? (colorSchemeQuery && colorSchemeQuery.matches ? "dark" : "light") : mode;
+        document.documentElement.setAttribute("data-theme-pref", mode);
+        document.documentElement.setAttribute("data-theme", eff);
+
+        const iconSys = document.getElementById("theme-icon-system");
+        const iconSun = document.getElementById("theme-icon-sun");
+        const iconMoon = document.getElementById("theme-icon-moon");
+        const lbl = document.getElementById("theme-label");
+        const btn = document.getElementById("theme-toggle-btn");
+        if (iconSys) iconSys.style.display = mode === "system" ? "block" : "none";
+        if (iconSun) iconSun.style.display = mode === "light" ? "block" : "none";
+        if (iconMoon) iconMoon.style.display = mode === "dark" ? "block" : "none";
+        if (lbl) lbl.textContent = mode === "system" ? "System" : (mode === "light" ? "Light" : "Dark");
+        if (btn) {
+          const nextMode = mode === "system" ? "Light" : (mode === "light" ? "Dark" : "System");
+          btn.title = "Theme: " + (mode === "system" ? "System (" + eff + ")" : mode) + " — click to switch to " + nextMode;
+        }
+      }
+
+      applyTheme(getThemePreference());
+
+      if (colorSchemeQuery && typeof colorSchemeQuery.addEventListener === "function") {
+        colorSchemeQuery.addEventListener("change", function () {
+          if (getThemePreference() === "system") applyTheme("system");
+        });
+      }
 
       const themeBtn = document.getElementById("theme-toggle-btn");
       if (themeBtn) {
         themeBtn.addEventListener("click", function () {
-          const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-          if (next === "dark") {
-            document.documentElement.setAttribute("data-theme", "dark");
-          } else {
-            document.documentElement.removeAttribute("data-theme");
-          }
+          const cur = getThemePreference();
+          const next = cur === "system" ? "light" : (cur === "light" ? "dark" : "system");
           try { localStorage.setItem(THEME_KEY, next); } catch (_e) { }
-          syncThemeIcons();
+          applyTheme(next);
         });
       }
+
+      // Dynamically load uploaded branding logo & favicon from public /api/v1/branding
+      (async function loadDynamicBrandLogo() {
+        const img = document.getElementById("login-brand-logo-img");
+        const fallback = document.getElementById("login-brand-logo-fallback");
+        const fav = document.getElementById("app-favicon");
+        if (!img || !fallback) return;
+        try {
+          const resp = await fetch("/api/v1/branding", { cache: "no-store" });
+          if (!resp.ok) return;
+          const b = await resp.json().catch(function () { return null; });
+          const url = b && b.has_custom_logo && typeof b.logo_url === "string" && b.logo_url.startsWith("/api/v1/branding/logo")
+            ? b.logo_url
+            : "";
+          if (!url) return;
+          img.onload = function () {
+            img.style.display = "block";
+            fallback.style.display = "none";
+            if (fav) fav.href = url;
+          };
+          img.onerror = function () {
+            img.style.display = "none";
+            fallback.style.display = "block";
+            if (fav && DEFAULT_FAVICON) fav.href = DEFAULT_FAVICON;
+          };
+          img.src = url;
+        } catch (_e) {
+          // Keep built-in default emblem silently on network failure
+        }
+      })();
 
       const params = new URLSearchParams(window.location.search);
       const statusBanner = document.getElementById("status-banner");
