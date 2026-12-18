@@ -31,11 +31,12 @@ def _load_priv_from_b64(raw_b64: str) -> Ed25519PrivateKey:
     if not text:
         raise ValueError("Empty LICENSE_SIGNING_PRIVATE_KEY_B64")
     if text.startswith("-----BEGIN"):
-        obj = serialization.load_pem_private_key(text.encode("utf-8"), password=None)
+        pem_text = text.replace("\\n", "\n")
+        obj = serialization.load_pem_private_key(pem_text.encode("utf-8"), password=None)
         if not isinstance(obj, Ed25519PrivateKey):
             raise ValueError("PEM key is not Ed25519")
         return obj
-    raw = base64.b64decode(text)
+    raw = base64.b64decode(text.encode("ascii"), validate=True)
     if len(raw) == 32:
         return Ed25519PrivateKey.from_private_bytes(raw)
     obj = serialization.load_der_private_key(raw, password=None)

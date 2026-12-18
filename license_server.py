@@ -1503,25 +1503,29 @@ def _generate_secure_license_key() -> str:
 
 def _load_ed25519_private_key() -> Ed25519PrivateKey | None:
     """
-    Load the Ed25519 offline-lease signing key from LICENSE_SIGNING_PRIVATE_KEY_B64
+    Load the Ed25519 signing key from LICENSE_SIGNING_PRIVATE_KEY_B64
     (kept exclusively on the server / Render env vars — NEVER distributed to clients).
-    Accepts either standard base64 of the raw 32-byte Ed25519 private seed or PEM.
+    Accepts strict standard base64 of the raw 32-byte Ed25519 private seed,
+    strict standard base64 of PKCS#8 DER, or unencrypted PKCS#8 PEM.
     """
     raw_b64 = (os.environ.get("LICENSE_SIGNING_PRIVATE_KEY_B64") or "").strip()
     if not raw_b64:
         return None
     try:
         if raw_b64.startswith("-----BEGIN"):
-            key_obj = serialization.load_pem_private_key(raw_b64.encode("utf-8"), password=None)
+            pem_text = raw_b64.replace("\\n", "\n")
+            key_obj = serialization.load_pem_private_key(pem_text.encode("utf-8"), password=None)
             if isinstance(key_obj, Ed25519PrivateKey):
                 return key_obj
+            logger.error("Failed to load LICENSE_SIGNING_PRIVATE_KEY_B64: PEM key is not Ed25519")
             return None
-        raw_bytes = base64.b64decode(raw_b64)
+        raw_bytes = base64.b64decode(raw_b64.encode("ascii"), validate=True)
         if len(raw_bytes) == 32:
             return Ed25519PrivateKey.from_private_bytes(raw_bytes)
         key_obj = serialization.load_der_private_key(raw_bytes, password=None)
         if isinstance(key_obj, Ed25519PrivateKey):
             return key_obj
+        logger.error("Failed to load LICENSE_SIGNING_PRIVATE_KEY_B64: DER key is not Ed25519")
     except Exception as exc:
         logger.error("Failed to load LICENSE_SIGNING_PRIVATE_KEY_B64: %s", exc)
     return None
@@ -1532,11 +1536,25 @@ def _get_ed25519_signing_status() -> dict:
     Inspect whether `LICENSE_SIGNING_PRIVATE_KEY_B64` is configured and return the
     corresponding Ed25519 public key (never private key material) for admin diagnostics.
     """
+    raw_env = (os.environ.get("LICENSE_SIGNING_PRIVATE_KEY_B64") or "").strip()
     priv = _load_ed25519_private_key()
     if priv is None:
+        if raw_env:
+            return {
+                "signing_configured": False,
+                "signing_public_key_b64": None,
+                "signing_error_code": "malformed_key",
+                "signing_warning": (
+                    "LICENSE_SIGNING_PRIVATE_KEY_B64 is set on this server, but its value is malformed "
+                    "or is not a valid Ed25519 private key (expected standard base64 of raw 32-byte seed, "
+                    "base64 PKCS#8 DER, or PKCS#8 PEM). ANPR Gate clients will reject unsigned remote "
+                    "System/Engine policies and commercial entitlements until a valid key is configured."
+                ),
+            }
         return {
             "signing_configured": False,
             "signing_public_key_b64": None,
+            "signing_error_code": "not_configured",
             "signing_warning": (
                 "LICENSE_SIGNING_PRIVATE_KEY_B64 is not configured on this server. "
                 "ANPR Gate clients require Ed25519-signed envelopes and will reject unsigned "
@@ -1551,6 +1569,7 @@ def _get_ed25519_signing_status() -> dict:
     return {
         "signing_configured": True,
         "signing_public_key_b64": base64.b64encode(raw_pub).decode("ascii"),
+        "signing_error_code": None,
         "signing_warning": None,
     }
 
